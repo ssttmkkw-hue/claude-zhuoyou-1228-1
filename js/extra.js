@@ -44,5 +44,45 @@
       return NS.ai.belief(cut, -1, null, 0.6).sus;
     });
   }
-  NS.extra = { betPoint, scoreBet, awards, timeline };
+  /* ---------- 今日一局：同一天、同一难度，人人拿到同一副牌 ---------- */
+  const PRE = '每日-', two = n => String(n).padStart(2, '0');
+  const dayOf = d => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+  const dailySeed = d => PRE + dayOf(d);
+  const dailyDate = seed => { const m = /^每日-(\d{4}-\d{2}-\d{2})$/.exec(seed); return m ? m[1] : ''; };
+  /* 连打天数：rec 为 {last, streak}，同一天重复打不累加 */
+  function dailyMark(rec, date) {
+    if (rec.last && date <= rec.last) return rec;
+    const [y, m, d] = date.split('-').map(Number), prev = dayOf(new Date(y, m - 1, d - 1));
+    return { last: date, streak: rec.last === prev ? rec.streak + 1 : 1 };
+  }
+
+  /* ---------- 成就簿 ----------
+     c：{ v 终局视图, me 座位或 -1, win, bets 押注结果或 null, early 两注都押在第一天, tips 用掉的锦囊, difficulty, years 打过的年景数 } */
+  const mine = c => c.me >= 0 ? c.v.seats[c.me] : null, isB = (c, i) => c.v.seats[i].role === 'beast';
+  const medals = [
+    ['first', '初来乍到', '入座打完一局', c => c.me >= 0],
+    ['village', '守岁人', '以村民身份获胜', c => c.win && !isB(c, c.me)],
+    ['beast', '画皮', '以年兽身份获胜', c => c.win && isB(c, c.me)],
+    ['clean', '滴水不漏', '身为年兽获胜，且自己没被揭穿', c => c.win && isB(c, c.me) && !c.v.final.exposed.includes(c.me)],
+    ['seer', '明察秋毫', '身为村民，终审写下的两个名字都是年兽', c => c.me >= 0 && !isB(c, c.me) && c.v.final.by[c.me].every(i => isB(c, i))],
+    ['drunk', '众人皆醒', '身为醉汉仍然获胜', c => c.win && mine(c).drunk],
+    ['guard', '铁门闩', '身为门神，挡下至少一次偷窃', c => c.me >= 0 && mine(c).role === 'men' && c.v.nights.some(n => n.guard >= 0 && n.guard === n.target)],
+    ['whole', '福气满门', '身为村民获胜，三夜一枚福字都没丢', c => c.win && !isB(c, c.me) && c.v.lost === 0],
+    ['alone', '不假外求', '一个锦囊都不用，赢下高手或宗师局', c => c.win && !c.tips && ['hard', 'master'].includes(c.difficulty)],
+    ['master', '宗师之上', '在宗师局中获胜', c => c.win && c.difficulty === 'master'],
+    ['bet', '神机妙算', '押注两只全中', c => !!c.bets && c.bets.hits === 2],
+    ['early', '一眼看穿', '两注都在第一天押下，且全中', c => !!c.bets && c.bets.hits === 2 && c.early],
+    ['years', '五味年景', '看完或打完每一种年景', c => c.years >= Object.keys(D.years).length]
+  ].map(([key, name, desc, test]) => ({ key, name, desc, test }));
+  const earned = c => medals.filter(m => m.test(c)).map(m => m.key);
+
+  /* 战报：可以发给别人的几行字，不透露谁是年兽 */
+  function report(c, seed) {
+    const v = c.v, day = dailyDate(seed), top = timeline(v).map(s => ids.slice().sort((a, b) => s[b] - s[a]).slice(0, 2).filter(i => isB(c, i)).length);
+    return [`年兽在席 · ${day ? '今日一局 ' + day : '种子 ' + seed}`, `${D.years[v.year].name} · ${D.difficulties[c.difficulty].name} AI`,
+      `${v.result.side === 'village' ? '村民胜' : '年兽胜'}：揭穿 ${v.final.hit} 只，丢福 ${v.lost} 枚`,
+      c.me >= 0 ? `我${c.win ? '赢了' : '输了'}，用了 ${c.tips} 个锦囊` : c.bets ? `我押中 ${c.bets.hits} 只，得 ${c.bets.points} 分` : '我在一旁观战',
+      `众人最疑的两人里真有几只年兽：${top.map((n, i) => D.dayName[i + 1] + ' ' + '●'.repeat(n) + '○'.repeat(2 - n)).join('，')}`].join('\n');
+  }
+  NS.extra = { betPoint, scoreBet, awards, timeline, dailySeed, dailyDate, dailyMark, medals, earned, report };
 })(typeof window !== 'undefined' ? window : globalThis);

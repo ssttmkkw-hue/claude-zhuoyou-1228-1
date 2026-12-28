@@ -136,3 +136,15 @@ body.night .seat { background: #121823; } body.night .seat .face { filter: brigh
   #bar { grid-area: bar; grid-template-columns: repeat(6, 112px); justify-content: center; gap: 10px; padding: 10px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* 牵线、成就簿 */
+#table { position: relative; }
+.lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 2; }
+.ln { fill: none; stroke-width: 2.5; stroke-linecap: round; opacity: .85; } 
+.ln.suspect { stroke: #ff7a62; } .ln.trust { stroke: #8fd08a; } .ln.ask { stroke: var(--gold); stroke-dasharray: 6 6; }
+.arrow.suspect { fill: #ff7a62; } .arrow.trust { fill: #8fd08a; } .arrow.ask { fill: var(--gold); }
+.key { font-weight: 600; } .key.suspect { color: #ff7a62; } .key.trust { color: #8fd08a; } .key.ask { color: var(--gold); }
+.medals { list-style: none; margin: 10px 0; padding: 0; }
+.medals li { display: grid; grid-template-columns: 5.2em 1fr auto; gap: 10px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--line); color: var(--dim); }
+.medals b { font-family: var(--font); font-size: 17px; } .medals .got { color: var(--paper); } .medals .got b { color: var(--gold); }
+.offscreen { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; }

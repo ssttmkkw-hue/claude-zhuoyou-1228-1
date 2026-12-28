@@ -18,15 +18,17 @@
       plain: { name: '平常年', desc: '没有特别的规矩。' },
       snow: { name: '瑞雪年', desc: '雪地留脚印：每天天亮，公布昨夜有几人出过门（动手的年兽和守人的门神，最多两行）。' },
       dream: { name: '托梦年', desc: '第二天天亮，土地公托梦，当众念出三个名字，其中至少有一只年兽，绝无虚言。' },
-      fog: { name: '大雾年', desc: '贴红符改为匿名投票：只公布各人得票数，不公布谁投了谁。' }
+      fog: { name: '大雾年', desc: '贴红符改为匿名投票：只公布各人得票数，不公布谁投了谁。' },
+      wine: { name: '酒香年', drunk: 3, desc: '今年酒好，醉倒了三位村民；到第三夜酒都醒了，当夜的消息不再出错。可谁也说不准自己前两夜醉没醉过。' }
     },
     nightName: ['', '头一夜', '第二夜', '第三夜'],
     dayName: ['', '第一天', '第二天', '第三天'],
-    /* temp：抽样温度；bias：直觉偏差倍率；read：从投票与指认中读关系的力度；plan：夜间按信息量选人、终审按两人组合选人、年兽挑清醒的人下手 */
+    /* temp：抽样温度；bias：直觉偏差倍率；read：从投票与指认中读关系的力度；plan：夜间按信息量选人、终审按两人组合选人、年兽挑清醒的人下手；lore：动用自我对局练出的察言观色的力度，0 为不用，1 为全用；look：年兽开口、投票前整套推演的力度 */
     difficulties: {
-      easy: { name: '新手', temp: 1.2, read: 0, plan: false, bias: 1 },
-      normal: { name: '普通', temp: 0.6, read: 0.6, plan: true, bias: 1 },
-      hard: { name: '高手', temp: 0.25, read: 1, plan: true, bias: 0.4 }
+      easy: { name: '新手', temp: 1.2, read: 0, plan: false, bias: 1, desc: '常看走眼，不读投票。' },
+      normal: { name: '普通', temp: 0.6, read: 0.6, plan: true, bias: 1, desc: '会推理，也会凭直觉。' },
+      hard: { name: '高手', temp: 0.25, read: 1, plan: true, bias: 0.4, desc: '少犯错，投票和指认都看在眼里。' },
+      master: { name: '宗师', temp: 0.15, read: 1, plan: true, bias: 0.2, lore: 0.35, look: 4, desc: '从上万局自我对局里练出的眼力，最难骗，也最会骗。' }
     },
     /* bias：偏差倍率；follow：跟票；min/max：每次声明数；threshold：怀疑阈值加成；ask：质问倾向 */
     chars: [
@@ -39,7 +41,7 @@
       { key: 'dou', name: '小豆子', short: '小豆子', face: '豆', color: '#7a4fa0', trait: '心直口快，爱追问', bias: 1, follow: 0.03, min: 2, max: 3, threshold: 0, ask: 0.6, abstain: true }
     ],
     /* 平衡参数，以全 AI 对局年兽胜率约五成为准。guile、cut：年兽投票避嫌、切割同伴的力度；bond：公开举动对「两人同伙」的似然比 */
-    tuning: { hold: 0.10, selfHarm: 0.07, bias: 0.15, bus: 0.15, busVote: 0.5,
+    tuning: { hold: 0.10, selfHarm: 0.07, bias: 0.15, bus: 0.15, busVote: 0.5, busVoteMaster: 0.85,
       silence: 0.25, guile: 5, cut: 3, joint: 0.5, bond: { vote: 0.65, noVote: 1.06, suspect: 0.85, trust: 1.05 },
       /* 平安夜的似然：hold 收手，block 门神恰好守中村民，blockBeast 守中的是年兽（苦肉计才会发生） */
       quiet: { hold: 0.1, block: 0.13, blockBeast: 0.02 },

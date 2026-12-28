@@ -1,12 +1,12 @@
 /* 无头测试：node test/simulate.js [局数] [难度] [年景]   规则单元测试 + 全 AI 对局统计 */
 const assert = require('assert');
-for (const f of ['data', 'game', 'dialogue', 'ai', 'extra']) require('../js/' + f + '.js');
-const { data: D, game: G, ai: A, dialogue: DL, extra: X } = globalThis.NianShou;
+for (const f of ['data', 'game', 'dialogue', 'brain', 'ai', 'extra']) require('../js/' + f + '.js');
+const NS = globalThis.NianShou, { data: D, game: G, ai: A, dialogue: DL, extra: X } = globalThis.NianShou;
 const seats = D.chars.map(c => ({ name: c.name, persona: c.key, human: false }));
 const clone = o => JSON.parse(JSON.stringify(o));
 const total = +process.argv[2] || 200, diff = process.argv[3] || 'normal', only = process.argv[4];
 const YEARS = Object.keys(D.years), yearOf = i => only || YEARS[i % YEARS.length];
-if (!D.difficulties[diff] || (only && !D.years[only])) { console.error('难度可选 easy / normal / hard；年景可选 ' + YEARS.join(' / ')); process.exit(1); }
+if (!D.difficulties[diff] || (only && !D.years[only])) { console.error('难度可选 ' + Object.keys(D.difficulties).join(' / ') + '；年景可选 ' + YEARS.join(' / ')); process.exit(1); }
 
 /* ---------- 规则单元测试 ---------- */
 // 座位：0、1 年兽；2 灶婆；3 更夫；4 账房；5 门神；6 灶婆
@@ -90,9 +90,10 @@ console.log(`规则单元测试通过；语料 ${DL.count()} 条`);
 }
 
 /* ---------- 年景 ---------- */
-{ // 同一种子换年景，身份与醉汉不变；random 可复现且四种都会出现
+{ // 同一种子换年景，身份与醉汉不变；random 可复现且每种都会出现
   const mk = year => G.createGame({ seed: 'year', seats, options: { year } }), base = JSON.stringify(mk('plain').seats);
-  YEARS.forEach(y => assert.equal(JSON.stringify(mk(y).seats), base));
+  const plain = JSON.parse(base);
+  YEARS.forEach(y => mk(y).seats.forEach((p, i) => { assert.equal(p.role, plain[i].role); assert(p.drunk || !plain[i].drunk, '换年景不应让醉汉变清醒'); if (!D.years[y].drunk) assert.equal(p.drunk, plain[i].drunk); }));
   assert.equal(new Set([...Array(60).keys()].map(i => G.createGame({ seed: 'r' + i, seats, options: { year: 'random' } }).year)).size, YEARS.length);
   assert.throws(() => mk('x'), /年景/);
 }
@@ -115,6 +116,29 @@ console.log(`规则单元测试通过；语料 ${DL.count()} 条`);
   const by = [2, 3, 0, 0, 0, 0, 0], s = vote(talk(night(fixed(x => { x.year = 'fog'; }), 2, 6)), by), v = G.viewFor(s, 4);
   assert.equal(v.votes[0].by, null); assert.equal(v.votes[0].count[0], 5); assert(!v.log.some(e => /→/.test(e.text) || e.data.by), '日志泄露了匿名票');
   assert.deepEqual(G.viewFor(s, 'god').votes[0].by, by);
+}
+
+{ // 酒香：三位醉汉；第三夜消息必真，前两夜照样会错
+  assert(NS.brain && NS.brain.length === 33, '阅历权重未加载');
+  let wrong = 0;
+  for (let i = 0; i < 40; i++) {
+    let s = G.createGame({ seed: 'wine' + i, seats, options: { year: 'wine' } });
+    assert.equal(s.seats.filter(p => p.drunk).length, 3);
+    s = fixed(x => { x.year = 'wine'; x.rngState = i; [2, 3, 6].forEach(k => { x.seats[k].drunk = true; }); });
+    for (let r = 1; r <= 3; r++) { s = talk(night(s, -1, r % 2 ? 6 : 4)); if (r < 3) s = vote(s, Array(7).fill(-1)); }
+    s.nights.forEach(n => n.infos.forEach(x => { if (n.round === 3) assert(x.truth && !x.drunk, '第三夜酒已醒'); else if (!x.truth) wrong++; }));
+    assert(Math.abs(A.belief(G.viewFor(s, -1), -1).sus.reduce((a, b) => a + b, 0) - 2) < 1e-6);
+  }
+  assert(wrong > 20, '前两夜应有醉话');
+}
+
+/* ---------- 今日一局、成就、战报 ---------- */
+{
+  const d = X.dailySeed(new Date(2026, 11, 31)); assert.equal(X.dailyDate(d), '2026-12-31'); assert.equal(X.dailyDate('abc'), '');
+  let r = X.dailyMark({ last: '', streak: 0 }, '2026-12-31'); assert.equal(r.streak, 1);
+  r = X.dailyMark(r, '2026-12-31'); assert.equal(r.streak, 1); r = X.dailyMark(r, '2027-01-01'); assert.equal(r.streak, 2, '跨年连打');
+  assert.equal(X.dailyMark(r, '2027-01-03').streak, 1); assert.deepEqual(X.dailyMark(r, '2026-12-30'), r, '补打旧局不影响连打');
+  assert.equal(new Set(X.medals.map(m => m.key)).size, X.medals.length);
 }
 
 /* ---------- 年兽不留破绽：会问同伴，也会假装认醉 ---------- */
@@ -157,6 +181,10 @@ function fuzz(seed) {
   }
   s.log.filter(e => e.kind === 'say').forEach(e => assert(!/[{}]|undefined|null|NaN/.test(e.text), '坏句子：' + e.text));
   X.awards(G.viewFor(s, 'god'));
+  for (const me of [-1, 0, 3]) {
+    const c = { v: G.viewFor(s, 'god'), me, win: me >= 0 && s.result.winners.includes(me), bets: null, early: false, tips: 0, difficulty: diff, years: 1 }, got = X.earned(c), text = X.report(c, s.seed);
+    assert.equal(got.includes('first'), me >= 0); assert(me >= 0 || !got.length); assert(!/undefined|NaN/.test(text)); assert(!D.chars.some(x => text.includes(x.short)), '战报剧透');
+  }
   X.timeline(G.viewFor(s, 'god')).forEach(r => assert(Math.abs(r.reduce((a, b) => a + b, 0) - 2) < 1e-6, '风向之和应为 2'));
 }
 for (let i = 0; i < 150; i++) { try { fuzz('fuzz-' + i); } catch (e) { e.message = `fuzz-${i}：${e.message}`; throw e; } }

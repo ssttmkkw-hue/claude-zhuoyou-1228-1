@@ -57,9 +57,9 @@
       const j = cand[Math.floor(rand(s) * cand.length)];
       [roles[f.seat], roles[j]] = [roles[j], roles[f.seat]];
     }
-    const drunk = shuffle(s, others(-1).filter(i => roles[i] !== 'beast' && roles[i] !== 'men')).slice(0, 2);
+    const drunk = shuffle(s, others(-1).filter(i => roles[i] !== 'beast' && roles[i] !== 'men')).slice(0, D.years[s.year].drunk || 2);
     s.seats = cfg.seats.map((p, i) => ({ name: p.name, persona: p.persona, human: !!p.human, role: roles[i], drunk: drunk.includes(i), fu: 1, info: [] }));
-    log(s, 'system', '除夕守岁，七人围炉。其中两个是披着人皮的年兽，还有两位村民喝醉了，自己却不知道。', { cue: 'open' });
+    log(s, 'system', `除夕守岁，七人围炉。其中两个是披着人皮的年兽，还有${D.years[s.year].drunk === 3 ? '三' : '两'}位村民喝醉了，自己却不知道。`, { cue: 'open' });
     if (s.year !== 'plain') log(s, 'system', `今年是${D.years[s.year].name}。${D.years[s.year].desc}`, { cue: 'year' });
     startNight(s);
     return s;
@@ -83,7 +83,7 @@
     if (s.phase === 'over' || !(seat >= 0 && seat < N)) return [];
     if (s.phase === 'speech') {
       if (s.turn !== seat) return [];
-      return [{ type: 'speak', max: 3, askers: s.questions.filter(q => q.to === seat && !q.answered).map(q => q.from) }];
+      return [{ type: 'speak', max: 3, askers: [...new Set(s.questions.filter(q => q.to === seat && !q.answered).map(q => q.from))] }];
     }
     if (s.pending[seat]) return [];
     if (s.phase === 'night') return [nightSpec(s, seat)];
@@ -194,6 +194,7 @@
         night.infos.push({ seat: i, role, none: true });
         continue;
       }
+      const hazy = p.drunk && !(s.year === 'wine' && r === D.ROUNDS); // 酒香年第三夜，醉汉已醒
       let info, truth;
       if (role === 'zhang') {
         let t;
@@ -207,13 +208,13 @@
       } else {
         const t = s.pending[i].targets.slice().sort((a, b) => a - b);
         const real = role === 'zao' ? t.some(x => beasts.includes(x)) : t.some(x => out.includes(x));
-        const res = p.drunk ? rand(s) < (role === 'zao' ? 0.5 : 0.45) : real;
+        const res = hazy ? rand(s) < (role === 'zao' ? 0.5 : 0.45) : real;
         info = { role, night: r, targets: t, result: res };
         truth = res === real;
       }
       p.info.push(info);
-      night.infos.push({ seat: i, role, info, truth, drunk: p.drunk });
-      log(s, 'result', '你得知：' + infoText(s, info) + '。', { god: p.drunk ? (truth ? '醉酒，碰巧蒙对' : '醉酒，消息有误') : '清醒，消息属实' }, [i], i);
+      night.infos.push({ seat: i, role, info, truth, drunk: hazy });
+      log(s, 'result', '你得知：' + infoText(s, info) + '。', { god: hazy ? (truth ? '醉酒，碰巧蒙对' : '醉酒，消息有误') : '清醒，消息属实' }, [i], i);
     }
     s.nights.push(night);
     s.sealed = -1; // 红符只管一夜
@@ -225,6 +226,7 @@
       s.dream = { targets: [b].concat(shuffle(s, others(b)).slice(0, 2)).sort((x, y) => x - y) };
       log(s, 'system', `土地公托梦，当众念出三个名字：${s.dream.targets.map(i => nm(s, i)).join('、')}。其中至少有一只年兽。`, { cue: 'dream' });
     }
+    if (s.year === 'wine' && r === D.ROUNDS) log(s, 'system', '酒气散尽，醉汉也醒了。昨夜的消息句句作数，前两夜的可就难说了。', { cue: 'wine' });
     s.first = robbed >= 0 ? robbed : Math.floor(rand(s) * N);
     s.order = others(-1).map(i => (s.first + i) % N);
     s.turn = s.order[0];
