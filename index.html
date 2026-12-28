@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>年兽在席</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <h1>年兽在席</h1>
+    <div id="progress" aria-label="进度"></div>
+    <div id="lost"></div>
+  </header>
+  <section id="table" aria-label="座位"></section>
+  <main id="talk">
+    <div id="stream" aria-live="polite" tabindex="0" aria-label="对话记录"></div>
+    <button id="latest" type="button" hidden>回到最新 ↓</button>
+  </main>
+  <aside id="board" aria-label="推理板与历史投票">
+    <div class="boardhead"><h2>推理板</h2><button id="boardClose" type="button">收起</button></div>
+    <div id="boardBody"></div>
+  </aside>
+  <section id="panel" aria-label="你的行动" hidden></section>
+  <nav id="bar" aria-label="对局控制">
+    <button id="bPause" type="button">暂停</button>
+    <button id="bStep" type="button">单步</button>
+    <select id="bSpeed" aria-label="速度">
+      <option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option><option value="0">极速</option>
+    </select>
+    <button id="bNew" type="button">重开</button>
+    <button id="bView" type="button">悬念</button>
+    <button id="bBoard" type="button">记录</button>
+  </nav>
+</div>
+<dialog id="start" aria-labelledby="startTitle"></dialog>
+<dialog id="help" aria-label="怎么玩"></dialog>
+<dialog id="seatDlg" aria-label="座位"></dialog>
+<dialog id="result" aria-label="结算"></dialog>
+<script src="js/data.js"></script>
+<script src="js/game.js"></script>
+<script src="js/dialogue.js"></script>
+<script src="js/ai.js"></script>
+<script src="js/ui.js"></script>
+</body>
+</html>

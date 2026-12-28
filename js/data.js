@@ -1,0 +1,40 @@
+/* 静态数据：身份、角色、人格参数、平衡参数 */
+(function (root) {
+  const NS = root.NianShou = root.NianShou || {};
+  NS.data = {
+    N: 7,
+    ROUNDS: 3,
+    roles: {
+      zao: { name: '灶婆', limit: 2, pick: 2, nights: [1, 3], desc: '第 1、3 夜选另外两人，得知两人中是否至少有一只年兽。' },
+      geng: { name: '更夫', limit: 2, pick: 2, nights: [1, 2, 3], desc: '每夜选另外两人，得知两人中当夜是否有人出门。' },
+      zhang: { name: '账房', limit: 2, pick: 3, nights: [1], desc: '第 1 夜自动得到三个名字，其中恰有一只年兽。' },
+      men: { name: '门神', limit: 1, pick: 1, nights: [1, 2, 3], desc: '每夜守护另一人，被守者当夜不会丢福；不能连续两夜守同一人。门神永远清醒。' },
+      beast: { name: '年兽', limit: 2, pick: 1, nights: [1, 2, 3], desc: '你与同伴互相认识。每夜共同决定偷谁的福字，或收手栽赃。' }
+    },
+    villagerRoles: ['zao', 'geng', 'zhang', 'men'],
+    pool: ['zao', 'zao', 'geng', 'geng', 'zhang', 'zhang', 'men'],
+    nightName: ['', '头一夜', '第二夜', '第三夜'],
+    dayName: ['', '第一天', '第二天', '第三天'],
+    difficulties: { easy: { name: '新手', temp: 1.2 }, normal: { name: '普通', temp: 0.6 }, hard: { name: '高手', temp: 0.25 } },
+    /* bias：偏差倍率；follow：跟票；min/max：每次声明数；threshold：怀疑阈值加成；ask：质问倾向 */
+    chars: [
+      { key: 'chen', name: '铁算盘陈叔', short: '陈叔', face: '算', color: '#8a5a2b', trait: '讲证据，少跟票', bias: 0.5, follow: 0.01, min: 2, max: 3, threshold: 0, ask: 0, abstain: true },
+      { key: 'liu', name: '刘婶', short: '刘婶', face: '婶', color: '#a23b5c', trait: '爱凭直觉', bias: 2, follow: 0.03, min: 1, max: 3, threshold: 0, ask: 0, abstain: true },
+      { key: 'man', name: '秀才小满', short: '小满', face: '秀', color: '#3b6ea2', trait: '话多，爱推演', bias: 1, follow: 0.03, min: 3, max: 3, threshold: 0, ask: 0.1, abstain: true },
+      { key: 'mang', name: '猎户阿莽', short: '阿莽', face: '猎', color: '#4f7a3a', trait: '冲动，从不弃票', bias: 1, follow: 0.04, min: 1, max: 2, threshold: 0, ask: 0, abstain: false },
+      { key: 'feng', name: '糖人冯', short: '老冯', face: '糖', color: '#b3701a', trait: '和事佬', bias: 1, follow: 0.03, min: 1, max: 3, threshold: 0.1, ask: 0, abstain: true },
+      { key: 'he', name: '何寡言', short: '寡言', face: '寡', color: '#5b6270', trait: '话少', bias: 1, follow: 0.02, min: 1, max: 1, threshold: 0, ask: -0.2, abstain: true },
+      { key: 'dou', name: '小豆子', short: '小豆子', face: '豆', color: '#7a4fa0', trait: '心直口快，爱追问', bias: 1, follow: 0.03, min: 2, max: 3, threshold: 0, ask: 0.6, abstain: true }
+    ],
+    /* 平衡参数。初值 hold 0.30、selfHarm 0.15 时年兽偏强，按规格第 6 节的顺序下调 */
+    tuning: { hold: 0.10, selfHarm: 0.05, bias: 0.15, bus: 0.15, busVote: 0.4 },
+    suspectReasons: ['flip', 'noability', 'clash', 'crowd', 'mine', 'report', 'peace', 'norole', 'gut'],
+    trustReasons: ['sealrob', 'robbed', 'mineNo', 'reportNo', 'gutTrust'],
+    reasonName: {
+      flip: '前后说法不一', noability: '那夜本不该有消息', clash: '两份消息互相矛盾', crowd: '这个身份报的人太多',
+      mine: '我的消息指向此人', report: '别人的消息指向此人', peace: '贴符之后一夜平安', norole: '一直没报身份', gut: '只是直觉',
+      sealrob: '贴着红符时仍有人丢福', robbed: '丢过福字', mineNo: '我查过是干净的', reportNo: '有人查过是干净的', gutTrust: '只是直觉'
+    },
+    topicName: { role: '你是什么身份', flip: '为何前后说法不一', info: '你那夜的消息呢', vote: '为何投那一票', plain: '说说你的看法' }
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

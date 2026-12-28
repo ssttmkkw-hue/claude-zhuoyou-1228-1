@@ -1,0 +1,441 @@
+/* 渲染、输入、对局调度 */
+(function (root) {
+  const NS = root.NianShou, D = NS.data, G = NS.game, A = NS.ai, DL = NS.dialogue, N = D.N;
+  const $ = id => document.getElementById(id);
+  const ids = [...Array(N).keys()];
+
+  function h(tag, attrs, ...kids) {
+    const e = document.createElement(tag);
+    for (const k in attrs || {}) {
+      const v = attrs[k];
+      if (v == null || v === false) continue;
+      if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else if (k === 'class') e.className = v;
+      else if (k === 'value') e.value = v;
+      else if (k.startsWith('--')) e.style.setProperty(k, v);
+      else e.setAttribute(k, v === true ? '' : v);
+    }
+    kids.flat().forEach(c => { if (c != null && c !== false) e.append(c); });
+    return e;
+  }
+  const opts = (list, cur) => list.map(([v, t]) => { const o = h('option', { value: String(v) }, t); if (String(v) === String(cur)) o.selected = true; return o; });
+
+  /* ---------- 设置 ---------- */
+  const KEY = 'nianshou-v1';
+  const cfg = { seat: -1, role: '', difficulty: 'normal', speed: '1', auto: false, stats: { games: 0, village: 0, beast: 0, kk: 0, kkWin: 0 } };
+  try {
+    const x = JSON.parse(localStorage.getItem(KEY)) || {};
+    for (const k in cfg) if (typeof x[k] === typeof cfg[k] && x[k] !== null) cfg[k] = k === 'stats' ? Object.assign(cfg.stats, x[k]) : x[k];
+  } catch (e) { /* 使用默认值 */ }
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) { /* 忽略 */ } };
+
+  /* ---------- 对局状态 ---------- */
+  let state = null, table = null, gen = 0, timer = 0;
+  let shown = -1;          // 已展示到的日志编号
+  let boardState = null;   // 座位区所对应的状态，避免抢先剧透
+  let paused = false, human = -1, god = false, sawGod = false, played = false, marks = {}, stick = true, ended = false, panelKey = '';
+
+  const vp = () => god ? 'god' : human;
+  const canSee = e => god || e.visibleTo === 'all' || (human >= 0 && e.visibleTo.includes(human));
+  function clearTimer() { clearTimeout(timer); timer = 0; }
+  function schedule(fn, ms) { clearTimer(); const g = gen; timer = setTimeout(() => { timer = 0; if (g === gen) fn(); }, ms); }
+
+  function newGame(seed) {
+    clearTimer(); gen++;
+    seed = seed || Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+    human = cfg.seat; god = false; sawGod = false; played = human >= 0; marks = {}; ended = false; panelKey = ''; stick = true; paused = false; shown = -1;
+    const seats = D.chars.map((c, i) => ({ name: c.name, persona: c.key, human: i === human }));
+    const force = human >= 0 && cfg.role ? { seat: human, role: cfg.role } : null;
+    state = boardState = G.createGame({ seed, seats, options: { force } });
+    table = A.createTable(seed, state.seats, cfg.difficulty);
+    $('stream').replaceChildren(); $('latest').hidden = true;
+    document.querySelectorAll('dialog[open]').forEach(d => d.close());
+    renderAll(); pump(false);
+  }
+
+  /* 推进一条可见事件。single：单步模式 */
+  function pump(single) {
+    clearTimer();
+    if (!state) return;
+    for (let guard = 0; guard < 400; guard++) {
+      while (shown < state.log.length - 1) {
+        const e = state.log[++shown];
+        if (!canSee(e)) continue;
+        append(e);
+        while (shown < state.log.length - 1 && !canSee(state.log[shown + 1])) shown++;
+        if (shown === state.log.length - 1) boardState = state;
+        renderAll();
+        if (!paused && !single) schedule(() => pump(false), dwell(e.text));
+        return;
+      }
+      boardState = state;
+      if (G.isOver(state)) { finish(); return; }
+      const a = A.nextAction(state, table);
+      if (!a) { renderAll(); return; } // 等待 kk
+      state = G.applyAction(state, a);
+    }
+  }
+  function dwell(text) {
+    const v = +cfg.speed;
+    return v ? Math.min(3500, 900 + 45 * text.length) / v : 0;
+  }
+  const waiting = () => state && human >= 0 && shown === state.log.length - 1 && !G.isOver(state) &&
+    G.actors(state).includes(human) && !G.actors(state).some(i => !state.seats[i].human);
+
+  function submit(action) {
+    try { state = G.applyAction(state, action); } catch (e) { const x = $('panelErr'); if (x) x.textContent = e.message; return; }
+    panelKey = ''; $('panel').hidden = true; stick = true;
+    pump(false);
+  }
+
+  function finish() {
+    renderAll();
+    if (ended) return;
+    ended = true;
+    const r = G.isOver(state), st = cfg.stats;
+    st.games++; st[r.side]++;
+    if (human >= 0) { st.kk++; if (r.winners.includes(human)) st.kkWin++; }
+    save(); showResult();
+    autoNext();
+  }
+  function autoNext() {
+    if (!ended || !cfg.auto || human >= 0) return;
+    let left = 8;
+    const tick = () => {
+      const c = $('count'); if (c) c.textContent = left > 0 ? `${left} 秒后开始下一局` : '';
+      if (left-- <= 0) { cfg.seat = -1; newGame(); } else schedule(tick, 1000);
+    };
+    tick();
+  }
+
+  /* ---------- 渲染 ---------- */
+  const char = i => D.chars.find(c => c.key === state.seats[i].persona);
+  const face = i => h('span', { class: 'face', '--c': char(i).color, 'aria-hidden': 'true' }, char(i).face);
+  const shortName = i => char(i).short;
+
+  function renderAll() {
+    if (!state) return;
+    const v = G.viewFor(boardState, vp());
+    const phase = { night: '夜晚', speech: `白天 · 第${v.circle === 1 ? '一' : '二'}圈`, vote: '贴符投票', final: '终审', over: '终局' }[v.phase];
+    $('progress').replaceChildren(h('span', { class: 'dots', 'aria-hidden': 'true' }, '●'.repeat(v.round) + '○'.repeat(D.ROUNDS - v.round)), ` 第${'一二三'[v.round - 1]}${v.phase === 'night' ? '夜' : '天'} · ${phase}`);
+    $('lost').textContent = `丢福 ${v.lost}`;
+    document.body.classList.toggle('night', v.phase === 'night');
+    renderSeats(v); renderBoard(v); renderPanel();
+    $('bPause').textContent = paused ? '继续' : '暂停';
+    $('bPause').setAttribute('aria-pressed', String(paused));
+    $('bView').textContent = god ? '上帝' : '悬念';
+    $('bView').setAttribute('aria-pressed', String(god));
+    $('bView').disabled = human >= 0 && !G.isOver(boardState);
+    if (stick) { const s = $('stream'); s.scrollTop = s.scrollHeight; }
+  }
+
+  let lastSeal = '';
+  function renderSeats(v) {
+    const rec = A.record(v), focus = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.seat : null;
+    const sealKey = v.sealed + '-' + v.round, stamp = v.sealed >= 0 && sealKey !== lastSeal; lastSeal = sealKey;
+    $('table').replaceChildren(...ids.map(i => {
+      const p = v.seats[i], cl = rec[i].role, a = (i / N) * 2 * Math.PI - Math.PI / 2, tags = [];
+      if (p.role) tags.push(h('span', { class: 'tag ' + (p.role === 'beast' ? 'beast' : 'true') }, D.roles[p.role].name + (p.drunk ? '·醉' : '')));
+      else if (v.me && i === human) tags.push(h('span', { class: 'tag true' }, '我是' + D.roles[v.me.role].name));
+      else if (v.me && v.me.mate === i) tags.push(h('span', { class: 'tag beast' }, '同伴'));
+      tags.push(h('span', { class: 'tag' }, cl ? '自称' + D.roles[cl].name : '未报身份'));
+      return h('button', {
+        type: 'button', class: 'seat' + (v.turn === i ? ' turn' : '') + (i === human ? ' me' : ''), 'data-seat': i,
+        '--x': 50 + 38 * Math.cos(a) + '%', '--y': 50 + 41 * Math.sin(a) + '%', '--c': char(i).color,
+        'aria-label': `${p.name}，${cl ? '自称' + D.roles[cl].name : '未报身份'}，${p.fu ? '福字还在' : '丢了福字'}${v.sealed === i ? '，贴着红符' : ''}`,
+        onclick: () => seatDialog(i)
+      }, h('span', {}, face(i), h('span', { class: 'fu' + (p.fu ? '' : ' gone') }, h('i', {}, p.fu ? '福' : '空'))),
+      h('span', { class: 'nm' }, shortName(i) + (i === human ? '·kk' : '')), tags,
+      v.sealed === i ? h('span', { class: 'seal' + (stamp ? ' stamp' : '') }, '符') : null,
+      marks[i] ? h('span', { class: 'mark' }, marks[i]) : null);
+    }));
+    if (focus != null) { const b = $('table').children[focus]; if (b) b.focus({ preventScroll: true }); }
+  }
+
+  const LAB = { 'true': '真话', wrong: '错话（醉）', lie: '谎话', view: '看法' };
+  function node(e) {
+    const d = e.data;
+    if (e.kind === 'say') {
+      return h('div', { class: 'say' + (d.aside ? ' aside' : '') + (e.seat === human ? ' mine' : ''), '--c': char(e.seat).color }, face(e.seat),
+        h('div', {}, h('div', { class: 'who' }, state.seats[e.seat].name + (e.seat === human ? ' · kk' : '') + (d.aside ? '（插话）' : ''),
+          god && d.truth ? h('span', { class: 'lab ' + d.truth }, LAB[d.truth]) : null),
+        h('div', { class: 'txt' }, e.text), god && d.god ? h('div', { class: 'why' }, '心里想：' + d.god) : null));
+    }
+    if (d.cue === 'votes') return h('div', { class: 'sys votes' }, d.by.map((t, i) => h('span', {}, `${shortName(i)} → ${(Array.isArray(t) ? t : [t]).map(x => x < 0 ? '弃票' : shortName(x)).join('、')}`)));
+    if (e.visibleTo !== 'all') {
+      return h('div', { class: 'secret' + (god ? ' god' : '') }, h('b', {}, god ? '暗处 · ' : '只有你知道 · '), (god && e.seat >= 0 && e.kind === 'result' ? state.seats[e.seat].name + '：' : '') + e.text,
+        god && d.god ? h('div', { class: 'why' }, (e.kind === 'action' ? '心里想：' : '实情：') + d.god) : null);
+    }
+    const big = ['night', 'dawn', 'seal', 'vote', 'over', 'expose'].includes(d.cue);
+    return h('div', { class: 'sys' + (big ? ' big' : '') + (d.robbed >= 0 ? ' bad' : '') }, e.text);
+  }
+  function append(e) { $('stream').append(node(e)); if (!stick) $('latest').hidden = false; }
+  function rerenderStream() { $('stream').replaceChildren(...state.log.filter(e => e.id <= shown && canSee(e)).map(node)); }
+
+  function infoShort(c) { return DL.brief(boardView, c); }
+  let boardView = null;
+  function renderBoard(v) {
+    boardView = v;
+    const rec = A.record(v), box = $('boardBody'), nights = [1, 2, 3], kids = [];
+    if (v.me) {
+      kids.push(h('p', {}, `你是${D.roles[v.me.role].name}` + (v.me.mate != null ? `，同伴是${v.seats[v.me.mate].name}` : '') + '。' + (v.me.info.length ? '你得到的消息：' : '')));
+      v.me.info.forEach(c => kids.push(h('p', { class: 'note' }, '· ' + G.infoText(v, c))));
+    }
+    kids.push(h('div', { class: 'scroll' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, '座位'), nights.map(n => h('th', {}, D.nightName[n])), human >= 0 ? h('th', {}, '标记') : null)),
+      h('tbody', {}, ids.map(i => h('tr', {},
+        h('th', {}, shortName(i), h('div', { class: 'note' }, rec[i].role ? D.roles[rec[i].role].name + (rec[i].drunk ? '（认醉）' : '') : '未报')),
+        nights.map(n => {
+          const x = v.nights[n - 1], c = [];
+          if (x && x.robbed === i) c.push(h('div', { class: 'bad' }, '丢福'));
+          if (x && x.sealed === i) c.push(h('div', { class: 'bad' }, '贴符'));
+          v.statements.filter(s => s.seat === i).flatMap(s => s.claims).filter(q => q.k === 'info' && q.night === n)
+            .map(infoShort).filter((t, k, l) => l.indexOf(t) === k).forEach(t => c.push(h('div', {}, t)));
+          return h('td', {}, c.length ? c : '—');
+        }),
+        human >= 0 ? h('td', {}, i === human ? '自己' : h('button', {
+          type: 'button', class: 'markbtn', 'data-mark': i, 'aria-pressed': String(!!marks[i]), 'aria-label': `${shortName(i)}的标记：${marks[i] || '无'}，点按切换`,
+          onclick: () => { const l = ['', '信', '疑', '醉']; marks[i] = l[(l.indexOf(marks[i] || '') + 1) % 4]; renderAll(); const b = box.querySelector(`[data-mark="${i}"]`); if (b) b.focus({ preventScroll: true }); }
+        }, marks[i] || '＋')) : null))))));
+    kids.push(h('p', { class: 'note' }, '表中是各人公开报出的消息，未必属实。' + (human >= 0 ? '点「＋」在信、疑、醉之间切换，只有你看得到。' : '')));
+    kids.push(h('h3', {}, '历史投票'));
+    if (!v.votes.length) kids.push(h('p', { class: 'note' }, '还没有投过票。'));
+    v.votes.forEach(x => {
+      kids.push(h('p', { class: 'note' }, `${D.dayName[x.round]}：${x.by.map((t, i) => `${shortName(i)}→${t < 0 ? '弃' : shortName(t)}`).join('，')}。${x.sealed >= 0 ? shortName(x.sealed) + '被贴符' : '无人被贴'}`));
+    });
+    const top = box.parentNode.scrollTop; box.replaceChildren(...kids); box.parentNode.scrollTop = top;
+  }
+
+  /* ---------- kk 的操作区 ---------- */
+  function renderPanel() {
+    const p = $('panel');
+    if (!waiting()) { p.hidden = true; panelKey = ''; return; }
+    const key = [gen, human, state.log.length, state.phase].join();
+    if (key === panelKey) return;
+    panelKey = key; p.hidden = false; p.classList.remove('mini');
+    const v = G.viewFor(state, human), spec = v.me.legal[0];
+    if (spec.type === 'speak') speakPanel(p, v, spec); else pickPanel(p, v, spec);
+    p.scrollTop = 0;
+  }
+  const autoBtn = () => h('button', { type: 'button', onclick: () => submit(A.act(state, table, human)) }, '替我决定');
+  /* 标题可点，收起操作区以便回看对话 */
+  const head = t => h('h2', {}, t, h('button', { type: 'button', class: 'fold', onclick: e => {
+    const m = $('panel').classList.toggle('mini'); e.target.textContent = m ? '展开' : '收起';
+  } }, '收起'));
+  const errLine = () => h('div', { class: 'err', id: 'panelErr', role: 'alert' });
+
+  function pickPanel(p, v, spec) {
+    let sel = [], cover = '';
+    const ab = spec.ability;
+    const title = spec.type === 'vote' ? '贴符：选一人，或弃票' : spec.type === 'final' ? '终审：写下两个名字' :
+      { zao: '灶婆：选两人看灶火', geng: '更夫：选两人听门轴', men: '门神：选一人守护', steal: '年兽：今夜偷谁的福字', rest: '今夜你没有事要做' }[ab];
+    let hint = spec.type === 'vote' ? '得票最高、至少三票且不并列者，今夜贴红符。' : spec.type === 'final' ? '得票最高的两人会被当场揭穿。' :
+      { zao: '你会得知两人中是否至少有一只年兽。', geng: '你会得知两人中当夜是否有人出门。', men: '被守的人今夜不会丢福，不能连守同一人。', rest: v.sealed === human ? '红符贴在你门上，能力失效。' : (v.me.role === 'zhang' && v.round === 1 ? '账本上的名字会在天亮前自动告诉你。' : '安心睡到天亮。') }[ab];
+    if (ab === 'steal') {
+      const q = v.me.proposal, mate = v.seats[v.me.mate].name;
+      hint = v.sealed === v.me.mate ? `${mate}被红符镇住，今夜偷窃必定失败。` : q ? `${mate}建议：${q.target < 0 ? '今夜收手' : '偷' + v.seats[q.target].name}${q.cover ? '，自己打算自称' + D.roles[q.cover].name : ''}。最终由你决定。` : '由你决定。';
+      sel = q && q.target >= 0 ? [q.target] : [-1];
+    }
+    const need = spec.pick || (spec.type === 'vote' ? 1 : 0), list = spec.targets.slice();
+    if (spec.optional) list.push(-1);
+    const go = h('button', { type: 'button', class: 'main', onclick: () => {
+      if (spec.type === 'vote') submit({ type: 'vote', seat: human, target: sel[0] });
+      else submit({ type: spec.type, seat: human, targets: sel.filter(x => x >= 0), cover: cover || undefined });
+    } }, need ? '确认' : '睡到天亮');
+    const btns = list.map(t => h('button', { type: 'button', onclick: () => {
+      if (sel.includes(t)) sel = sel.filter(x => x !== t); else { sel.push(t); if (sel.length > need) sel.shift(); }
+      paint();
+    } }, t < 0 ? (spec.type === 'vote' ? '弃票' : '今夜收手') : v.seats[t].name + (t === human ? '（自己）' : '')));
+    const paint = () => { btns.forEach((b, i) => b.setAttribute('aria-pressed', String(sel.includes(list[i])))); go.disabled = sel.length !== need; };
+    paint();
+    p.replaceChildren(head(title), h('p', { class: 'hint' }, hint), h('div', { class: 'picks' }, btns), errLine(), h('div', { class: 'acts' }, go, autoBtn()));
+  }
+
+  function speakPanel(p, v, spec) {
+    const rec = A.record(v), ev = A.evidence(v, human, rec), claims = [], seatOpts = ids.filter(i => i !== human).map(i => [i, v.seats[i].name]);
+    const f = { k: 'suspect', role: rec[human].role || (v.me.role === 'beast' ? 'geng' : v.me.role), t: [seatOpts[0][0], seatOpts[1][0], seatOpts[2][0]], night: v.round, result: 'true', reason: '', topic: '' };
+    if (!rec[human].role) f.k = 'role';
+    if (f.role === 'beast') f.role = 'geng';
+    const TYPES = [['role', '报身份'], ['info', '报消息'], ['suspect', '怀疑'], ['trust', '信任'], ['ask', '质问'], ['drunk', '认醉'], ['silent', '沉默']];
+    const form = h('div', {}), prev = h('div', { class: 'preview' }), listBox = h('div', {}), err = errLine();
+    const seedOf = 'kk' + state.seed + state.log.length;
+    const text = list => DL.compose(v, human, list, { rng: A.makeRng(seedOf), persona: null });
+    const sel = (label, list, cur, fn) => h('select', { 'aria-label': label, onchange: e => { fn(e.target.value); draw(); } }, opts(list, cur));
+    const build = () => {
+      const t = +f.t[0];
+      if (f.k === 'role') return { k: 'role', role: f.role };
+      if (f.k === 'info') { const n = D.roles[f.role].pick, c = { k: 'info', role: f.role, night: +f.night, targets: f.t.slice(0, n).map(Number) }; if (n === 2) c.result = f.result === 'true'; return c; }
+      if (f.k === 'suspect' || f.k === 'trust') { const e = ev.filter(x => x.k === f.k && x.target === t); const x = e.find(q => q.reason === f.reason) || e[0]; f.reason = x.reason; return { k: f.k, target: t, reason: x.reason, refs: x.refs, slots: x.slots }; }
+      if (f.k === 'ask') { const q = A.askTopics(v, human, t, rec), x = q.find(o => o.topic === f.topic) || q[0]; f.topic = x.topic; return { k: 'ask', target: t, topic: x.topic, slots: x.slots }; }
+      return { k: f.k };
+    };
+    const valid = c => c.k !== 'info' || new Set(c.targets).size === c.targets.length;
+    const say = h('button', { type: 'button', class: 'main', onclick: () => {
+      const list = claims.length ? claims : [build()];
+      if (!list.every(valid)) { err.textContent = '不能重复选择同一人'; return; }
+      const d = text(list);
+      submit({ type: 'speak', seat: human, claims: list, say: d.say, tpl: d.tpl });
+    } }, '');
+    const add = h('button', { type: 'button', onclick: () => {
+      const c = build(); err.textContent = '';
+      if (!valid(c)) { err.textContent = '不能重复选择同一人'; return; }
+      if (claims.some(x => JSON.stringify(x) === JSON.stringify(c))) { err.textContent = '这条已经加过了'; return; }
+      if (claims.length && (c.k === 'silent' || claims[0].k === 'silent')) { err.textContent = '沉默不能与其他声明同用'; return; }
+      claims.push(c); draw();
+    } }, '＋ 加入并继续');
+    function draw() {
+      const c0 = [];
+      if (f.k === 'role') c0.push(sel('身份', D.villagerRoles.concat('beast').map(r => [r, D.roles[r].name]), f.role, x => { f.role = x; }));
+      if (f.k === 'info') {
+        if (f.role === 'beast') f.role = 'geng';
+        const ns = D.roles[f.role].nights.filter(n => n <= v.round); if (!ns.includes(+f.night)) f.night = ns[ns.length - 1];
+        c0.push(sel('身份', D.villagerRoles.map(r => [r, D.roles[r].name]), f.role, x => { f.role = x; }), sel('哪一夜', ns.map(n => [n, D.nightName[n]]), f.night, x => { f.night = x; }));
+        for (let i = 0; i < D.roles[f.role].pick; i++) c0.push(sel('对象' + (i + 1), seatOpts, f.t[i], x => { f.t[i] = +x; }));
+        if (D.roles[f.role].pick === 2) c0.push(sel('结果', f.role === 'zao' ? [['true', '至少有一只年兽'], ['false', '两人都干净']] : [['true', '有人出过门'], ['false', '都没出门']], f.result, x => { f.result = x; }));
+      }
+      if (['suspect', 'trust', 'ask'].includes(f.k)) c0.push(sel('对象', seatOpts, f.t[0], x => { f.t[0] = +x; f.reason = ''; f.topic = ''; }));
+      const cur = build(), t = +f.t[0];
+      if (f.k === 'suspect' || f.k === 'trust') c0.push(sel('理由', ev.filter(x => x.k === f.k && x.target === t).map(x => x.reason).filter((x, i, l) => l.indexOf(x) === i).map(r => [r, D.reasonName[r]]), f.reason, x => { f.reason = x; }));
+      if (f.k === 'ask') c0.push(sel('问题', A.askTopics(v, human, t, rec).map(x => [x.topic, D.topicName[x.topic]]), f.topic, x => { f.topic = x; }));
+      const focus = document.activeElement && form.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null;
+      form.replaceChildren(...[
+        h('div', { class: 'types' }, TYPES.map(([k, n]) => h('button', { type: 'button', 'aria-label': n, 'aria-pressed': String(f.k === k), onclick: () => { f.k = k; f.reason = ''; err.textContent = ''; draw(); } }, n))),
+        f.k === 'info' && v.me.info.length ? h('div', { class: 'row' }, v.me.info.map(c => h('button', { type: 'button', onclick: () => {
+          f.role = c.role; f.night = c.night; c.targets.forEach((x, i) => { f.t[i] = x; }); if (c.result != null) f.result = String(c.result); draw();
+        } }, '填入：' + DL.brief(v, c)))) : null,
+        h('div', { class: 'row' }, c0)].filter(Boolean));
+      if (focus) { const e = form.querySelector(`[aria-label="${focus}"]`); if (e) e.focus(); }
+      listBox.replaceChildren(...claims.map((c, i) => h('div', { class: 'row' }, h('span', {}, `${i + 1}. ${TYPES.find(x => x[0] === c.k)[1]}${c.target != null ? '：' + v.seats[c.target].name : ''}`), h('button', { type: 'button', 'aria-label': `删去第 ${i + 1} 条`, onclick: () => { claims.splice(i, 1); draw(); } }, '删去'))));
+      const list = claims.length ? claims : [cur];
+      prev.textContent = (claims.length ? '将要说：' : '预览：') + (list.every(valid) ? text(list).say : '（请选择不同的人）');
+      add.disabled = claims.length >= 3; say.textContent = claims.length ? `发言（${claims.length} 条）` : '就说这一条';
+    }
+    draw();
+    p.replaceChildren(head(`轮到你发言（第${v.circle === 1 ? '一' : '二'}圈）`),
+      h('p', { class: 'hint' }, spec.askers.length ? `${spec.askers.map(i => v.seats[i].name).join('、')}质问了你，必须正面回应：报身份、报消息、表态或认醉。` : '最多三条声明，不必说真话。'),
+      form, listBox, prev, err, h('div', { class: 'acts' }, say, add, autoBtn()));
+  }
+
+  /* ---------- 座位、入座、离席 ---------- */
+  function refreshView() { rerenderStream(); panelKey = ''; renderAll(); }
+  function takeSeat(i) {
+    human = i; god = false; played = true; marks = {}; state = G.setHuman(state, i, true);
+    boardState = shown === state.log.length - 1 ? state : G.setHuman(boardState, i, true);
+    $('seatDlg').close(); stick = true; refreshView(); pump(false);
+  }
+  function leaveSeat() {
+    human = -1; state = G.setHuman(state, -1, false); boardState = shown === state.log.length - 1 ? state : G.setHuman(boardState, -1, false);
+    $('seatDlg').close(); refreshView(); pump(false);
+  }
+  function seatDialog(i) {
+    const v = G.viewFor(boardState, vp()), d = $('seatDlg'), rec = A.record(v)[i], over = !!G.isOver(state), kids = [];
+    kids.push(h('h2', {}, v.seats[i].name + (i === human ? '（kk）' : '')), h('p', { class: 'note' }, '性格：' + char(i).trait));
+    if (v.seats[i].role) kids.push(h('p', {}, `真身：${D.roles[v.seats[i].role].name}${v.seats[i].drunk ? '（醉汉）' : ''}`));
+    kids.push(h('p', {}, rec.role ? `自称${D.roles[rec.role].name}` : '还没报过身份'));
+    rec.reports.forEach(r => kids.push(h('p', { class: 'note' }, '· ' + G.infoText(v, r.c))));
+    const row = h('div', { class: 'row' });
+    if (!over && human < 0) {
+      const go = h('button', { type: 'button', class: 'main', onclick: () => {
+        if (sawGod && !go.dataset.ok) { go.dataset.ok = '1'; warn.hidden = false; go.textContent = '仍要接管'; return; }
+        takeSeat(i);
+      } }, '接管这个座位');
+      const warn = h('p', { class: 'err', hidden: true }, '你已看过隐藏信息，这局的悬念会打折扣。');
+      kids.push(warn); row.append(go);
+    }
+    if (!over && i === human) row.append(h('button', { type: 'button', onclick: leaveSeat }, '离席，交还给 AI'));
+    if (human >= 0 && i !== human) ['信', '疑', '醉'].forEach(m => row.append(h('button', { type: 'button', 'aria-pressed': String(marks[i] === m), onclick: () => { marks[i] = marks[i] === m ? '' : m; d.close(); renderAll(); } }, '标为' + m)));
+    row.append(h('button', { type: 'button', onclick: () => d.close() }, '关闭'));
+    d.replaceChildren(...kids, row); d.showModal();
+  }
+
+  /* ---------- 结算 ---------- */
+  function autoBox() {
+    const c = h('input', { type: 'checkbox', onchange: e => { cfg.auto = e.target.checked; save(); if (ended) { if (cfg.auto) autoNext(); else { clearTimer(); const x = $('count'); if (x) x.textContent = ''; } } } });
+    c.checked = cfg.auto;
+    return h('label', { class: 'chk' }, c, '自动连播（全 AI 对局结束 8 秒后重开）');
+  }
+  function showResult() {
+    const v = G.viewFor(state, 'god'), r = v.result, st = cfg.stats, d = $('result'), nm = i => v.seats[i].name;
+    const kids = [h('div', { class: 'win ' + r.side }, r.side === 'village' ? '村民胜' : '年兽胜'), h('p', {}, r.reason)];
+    if (human >= 0) kids.push(h('p', {}, h('strong', {}, `kk 是${D.roles[v.seats[human].role].name}${v.seats[human].drunk ? '，而且一直醉着' : ''}，${r.winners.includes(human) ? '赢了这一局！' : '这局输了。'}`)));
+    kids.push(h('h3', {}, '全部身份'), h('div', { class: 'scroll' }, h('table', {}, h('tbody', {}, ids.map(i => h('tr', {}, h('th', {}, nm(i)), h('td', {}, D.roles[v.seats[i].role].name + (v.seats[i].drunk ? '（醉汉）' : '')), h('td', {}, `终审 ${v.final.count[i]} 票${v.final.exposed.includes(i) ? '，被揭穿' : ''}`)))))));
+    kids.push(h('h3', {}, '每夜真相'));
+    v.nights.forEach(n => {
+      kids.push(h('p', {}, h('strong', {}, D.nightName[n.round] + '：'), n.note + '。' + (n.guard >= 0 ? `门神${nm(n.men)}守着${nm(n.guard)}。` : '')));
+      n.infos.forEach(x => kids.push(h('p', { class: 'note' }, `· ${nm(x.seat)}（${D.roles[x.role].name}${v.seats[x.seat].drunk ? '，醉' : ''}）` + (x.none ? '没得到消息' : `${G.infoText(v, x.info)}——${x.truth ? (x.drunk ? '醉了却蒙对' : '属实') : '醉话有误'}`))));
+    });
+    kids.push(h('p', { class: 'note' }, `本机战绩：共 ${st.games} 局，村民胜 ${st.village}，年兽胜 ${st.beast}；kk 参与 ${st.kk} 局，赢 ${st.kkWin} 局。种子：${v.log.length ? state.seed : ''}`));
+    kids.push(autoBox(), h('p', { id: 'count', 'aria-live': 'off' }),
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'main', onclick: () => newGame() }, '再来一局'), h('button', { type: 'button', onclick: openStart }, '换座位'),
+        h('button', { type: 'button', onclick: () => { clearTimer(); d.close(); if (!god) toggleGod(); } }, '上帝视角复盘'), h('button', { type: 'button', onclick: () => { clearTimer(); d.close(); } }, '回看记录')));
+    d.replaceChildren(...kids); if (!d.open) d.showModal(); d.scrollTop = 0;
+  }
+  function toggleGod() {
+    if (human >= 0 && !G.isOver(boardState)) return;
+    god = !god; if (god) sawGod = true;
+    refreshView();
+  }
+
+  /* ---------- 开局页与说明 ---------- */
+  function openStart() {
+    const d = $('start'), had = !!state, resume = had && !paused && !ended;
+    clearTimer(); if (resume) paused = true;
+    document.querySelectorAll('dialog[open]').forEach(x => x.close());
+    const role = h('select', {}, opts([['', '随机身份'], ['beast', '年兽']].concat(D.villagerRoles.map(r => [r, D.roles[r].name])), cfg.role));
+    const roleRow = h('label', { class: 'f' }, h('span', {}, '身份（村民仍可能是醉汉，不会提示）'), role);
+    const seat = h('select', { onchange: () => { roleRow.hidden = +seat.value < 0; } }, opts([[-1, '我只观战']].concat(D.chars.map((c, i) => [i, `坐下，扮演${c.name}`])), cfg.seat));
+    roleRow.hidden = +seat.value < 0;
+    const diff = h('select', {}, opts(Object.keys(D.difficulties).map(k => [k, D.difficulties[k].name]), cfg.difficulty));
+    const seed = h('input', { type: 'text', maxlength: 40, placeholder: '留空则随机', autocomplete: 'off' });
+    const go = () => { cfg.seat = +seat.value; cfg.role = role.value; cfg.difficulty = diff.value; save(); newGame(seed.value.trim()); };
+    const tip = h('p', { class: 'note' }, '');
+    d.replaceChildren(h('h2', { id: 'startTitle' }, '年兽在席'), h('p', {}, '除夕守岁，七人围炉，其中两个是披着人皮的年兽。更麻烦的是，还有两位村民喝醉了，信誓旦旦地说着错话。'),
+      h('label', { class: 'f' }, h('span', {}, 'kk 的座位'), seat), roleRow, h('label', { class: 'f' }, h('span', {}, 'AI 难度'), diff), h('label', { class: 'f' }, h('span', {}, '随机种子'), seed), autoBox(), tip,
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'main', onclick: go }, '开始'), h('button', { type: 'button', onclick: openHelp }, '怎么玩'),
+        had ? h('button', { type: 'button', onclick: () => d.close() }, '返回本局') : null));
+    d.onclose = () => { if (resume && paused && state && !ended) { paused = false; renderAll(); if (!timer) pump(false); } };
+    d.showModal();
+    if (!had && cfg.seat < 0) { // 首次打开且无人操作时，自动开始观战
+      let left = 10;
+      const stop = () => { if (!state) clearTimer(); tip.textContent = ''; };
+      ['pointerdown', 'keydown', 'change'].forEach(e => d.addEventListener(e, stop, { once: true }));
+      const tick = () => { tip.textContent = `${left} 秒后自动开始观战`; if (left-- <= 0) go(); else schedule(tick, 1000); };
+      tick();
+    }
+  }
+  function openHelp() {
+    const d = $('help'), li = t => h('p', {}, t);
+    d.replaceChildren(h('h2', {}, '怎么玩'),
+      li('七人之中有两只年兽、五位村民，其中两位村民是醉汉。三夜三天后终审，把两只年兽都揪出来，村民就赢。'),
+      h('h3', {}, '身份'), D.villagerRoles.concat('beast').map(r => h('p', {}, h('strong', {}, D.roles[r].name + '：'), D.roles[r].desc)),
+      li('醉汉看到的身份和常人一样，但得到的消息是随机的，系统不会提示。'),
+      h('h3', {}, '夜晚'), li('所有人同时行动。年兽偷走一枚福字，被偷的人当夜得不到消息。算作「出门」的，只有动手的那只年兽和守人的门神。'),
+      h('h3', {}, '白天'), li('发言两圈，第二圈倒序。每次说一到三条：报身份、报消息、怀疑、信任、质问、认醉，或沉默。可以说谎；被质问的人下次必须正面回应。'),
+      li('前两天投票贴红符：至少三票且不并列。被贴的人当夜能力失效；若贴中年兽，当夜偷窃必定失败。没有人会出局。'),
+      h('h3', {}, '终审'), li('第三天每人写两个名字，得票最高的两人被揭穿。揭穿两只，村民胜；只揭穿一只，三夜一枚福字都没丢才算村民胜，否则年兽胜；一只都没有，年兽胜。'),
+      li('平票时先比前两天累计得票，再比离当日首位发言者的座位距离。'),
+      h('h3', {}, '入座'), li('开局时选座位，或在观战中点任一座位「接管」。点自己的座位可以离席。'),
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'main', onclick: () => d.close() }, '知道了')));
+    d.showModal();
+  }
+
+  /* ---------- 事件 ---------- */
+  $('bPause').onclick = () => { if (!state || ended) return; paused = !paused; if (paused) { clearTimer(); renderAll(); } else pump(false); };
+  $('bStep').onclick = () => { if (!state || ended) return; paused = true; pump(true); renderAll(); };
+  $('bSpeed').value = cfg.speed;
+  if (!$('bSpeed').value) { cfg.speed = '1'; $('bSpeed').value = '1'; }
+  $('bSpeed').onchange = e => { cfg.speed = e.target.value; save(); if (state && !paused && !ended && timer) schedule(() => pump(false), dwell('')); };
+  $('bNew').onclick = openStart;
+  $('bView').onclick = () => { if (state) toggleGod(); };
+  $('bBoard').onclick = () => { $('board').classList.toggle('open'); };
+  $('boardClose').onclick = () => { $('board').classList.remove('open'); $('bBoard').focus(); };
+  $('stream').addEventListener('scroll', () => {
+    const s = $('stream'); stick = s.scrollHeight - s.scrollTop - s.clientHeight < 48; if (stick) $('latest').hidden = true;
+  }, { passive: true });
+  $('latest').onclick = () => { stick = true; const s = $('stream'); s.scrollTop = s.scrollHeight; $('latest').hidden = true; };
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') $('board').classList.remove('open'); });
+  window.addEventListener('resize', () => { if (stick) { const s = $('stream'); s.scrollTop = s.scrollHeight; } });
+
+  NS.ui = { state: () => state, openStart };
+  openStart();
+})(window);
