@@ -36,10 +36,14 @@
       seed: String(cfg.seed), rngState: hashSeed(cfg.seed), phase: 'night', round: 1, turn: -1,
       seats: [], pending: {}, sealed: -1, lastGuard: -1, lost: 0,
       nights: [], votes: [], final: null, statements: [], questions: [],
-      order: [], idx: 0, circle: 0, first: -1, interjected: false, sealedSaid: false,
+      year: 'plain', dream: null, order: [], idx: 0, circle: 0, first: -1, interjected: false, sealedSaid: false,
       result: null, log: []
     };
     if (!cfg.seats || cfg.seats.length !== N) fail('必须正好七个座位');
+    // 年景单独取自种子，不动用发牌的随机数：同一种子换年景，身份不变
+    const years = Object.keys(D.years);
+    s.year = o.year === 'random' ? years[(hashSeed(s.seed + '#year') >>> 0) % years.length] : o.year || 'plain';
+    if (!D.years[s.year]) fail('没有这种年景');
     const f = o.force; // {seat, role}
     let pool = shuffle(s, D.pool), five;
     if (f && f.role && f.role !== 'beast') {
@@ -56,6 +60,7 @@
     const drunk = shuffle(s, others(-1).filter(i => roles[i] !== 'beast' && roles[i] !== 'men')).slice(0, 2);
     s.seats = cfg.seats.map((p, i) => ({ name: p.name, persona: p.persona, human: !!p.human, role: roles[i], drunk: drunk.includes(i), fu: 1, info: [] }));
     log(s, 'system', '除夕守岁，七人围炉。其中两个是披着人皮的年兽，还有两位村民喝醉了，自己却不知道。', { cue: 'open' });
+    if (s.year !== 'plain') log(s, 'system', `今年是${D.years[s.year].name}。${D.years[s.year].desc}`, { cue: 'year' });
     startNight(s);
     return s;
   }
@@ -175,6 +180,7 @@
     if (goer >= 0) out.push(goer);
     if (men != null) out.push(men);
     const night = { round: r, sealed, robbed, guard, men: men == null ? -1 : men, target, goer, out, note, infos: [] };
+    if (s.year === 'snow') night.steps = out.length; // 只有瑞雪年才公开，其余年景不留此项
     log(s, 'result', `真相：${note}。` + (guard >= 0 ? `门神${nm(s, men)}守着${nm(s, guard)}。` : ''), {}, []);
     for (const i of others(-1)) {
       const p = s.seats[i], role = p.role;
@@ -213,6 +219,12 @@
     s.sealed = -1; // 红符只管一夜
     s.phase = 'speech'; s.pending = {}; s.circle = 1; s.idx = 0; s.interjected = false;
     log(s, 'system', robbed >= 0 ? `天亮了。${nm(s, robbed)}门上的福字不见了！` : '天亮了。福字都在，一夜平安。', { cue: 'dawn', robbed });
+    if (s.year === 'snow') log(s, 'system', ['雪地上干干净净，昨夜没有人出门。', '雪地上有一行脚印，昨夜只有一人出门。', '雪地上有两行脚印，昨夜有两人出门。'][out.length], { cue: 'steps' });
+    if (s.year === 'dream' && r === 2) {
+      const b = beasts[Math.floor(rand(s) * 2)];
+      s.dream = { targets: [b].concat(shuffle(s, others(b)).slice(0, 2)).sort((x, y) => x - y) };
+      log(s, 'system', `土地公托梦，当众念出三个名字：${s.dream.targets.map(i => nm(s, i)).join('、')}。其中至少有一只年兽。`, { cue: 'dream' });
+    }
     s.first = robbed >= 0 ? robbed : Math.floor(rand(s) * N);
     s.order = others(-1).map(i => (s.first + i) % N);
     s.turn = s.order[0];
@@ -287,7 +299,10 @@
     const top = others(-1).filter(i => c[i] === max);
     s.sealed = max >= 3 && top.length === 1 ? top[0] : -1;
     s.votes.push({ round: s.round, by, count: c, sealed: s.sealed });
-    log(s, 'result', '开票：' + by.map((t, i) => `${nm(s, i)}→${t < 0 ? '弃票' : nm(s, t)}`).join('；') + '。', { cue: 'votes', by });
+    if (s.year === 'fog') {
+      log(s, 'result', '大雾遮眼，只看得清票数：' + others(-1).filter(i => c[i]).sort((a, b) => c[b] - c[a]).map(i => `${nm(s, i)} ${c[i]} 票`).concat(by.includes(-1) ? `弃票 ${by.filter(t => t < 0).length} 张` : []).join('，') + '。', { cue: 'fog' });
+      log(s, 'result', '雾里的票：' + by.map((t, i) => `${nm(s, i)}→${t < 0 ? '弃票' : nm(s, t)}`).join('；') + '。', {}, []);
+    } else log(s, 'result', '开票：' + by.map((t, i) => `${nm(s, i)}→${t < 0 ? '弃票' : nm(s, t)}`).join('；') + '。', { cue: 'votes', by });
     log(s, 'system', s.sealed >= 0 ? `${nm(s, s.sealed)}得 ${max} 票，今夜门上贴红符。` : (max < 3 ? '没有人满三票，今夜不贴红符。' : '最高票并列，今夜不贴红符。'), { cue: 'seal', sealed: s.sealed });
     s.round++;
     startNight(s);
@@ -320,15 +335,15 @@
     const god = seat === 'god', open = god || s.phase === 'over', me = god ? -1 : seat;
     const v = {
       seat, god, open, phase: s.phase, round: s.round, turn: s.turn, circle: s.circle, idx: s.idx,
-      order: s.order.slice(), first: s.first, sealed: s.sealed, lost: s.lost,
+      order: s.order.slice(), first: s.first, sealed: s.sealed, lost: s.lost, year: s.year, dream: clone(s.dream),
       interjected: s.interjected,
       seats: s.seats.map((p, i) => {
         const x = { name: p.name, persona: p.persona, human: p.human, fu: p.fu };
         if (open) { x.role = p.role; x.drunk = p.drunk; }
         return x;
       }),
-      nights: s.nights.map(n => open ? clone(n) : { round: n.round, sealed: n.sealed, robbed: n.robbed }),
-      votes: clone(s.votes), statements: clone(s.statements), questions: clone(s.questions),
+      nights: s.nights.map(n => open ? clone(n) : { round: n.round, sealed: n.sealed, robbed: n.robbed, steps: n.steps }),
+      votes: s.votes.map(x => { const y = clone(x); if (s.year === 'fog' && !open) y.by = null; return y; }), statements: clone(s.statements), questions: clone(s.questions),
       final: open ? clone(s.final) : null, result: open ? clone(s.result) : null, me: null, log: []
     };
     for (const e of s.log) {

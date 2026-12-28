@@ -1,10 +1,12 @@
-/* 无头测试：node test/simulate.js [局数] [难度]   规则单元测试 + 全 AI 对局统计 */
+/* 无头测试：node test/simulate.js [局数] [难度] [年景]   规则单元测试 + 全 AI 对局统计 */
 const assert = require('assert');
 for (const f of ['data', 'game', 'dialogue', 'ai', 'extra']) require('../js/' + f + '.js');
 const { data: D, game: G, ai: A, dialogue: DL, extra: X } = globalThis.NianShou;
 const seats = D.chars.map(c => ({ name: c.name, persona: c.key, human: false }));
 const clone = o => JSON.parse(JSON.stringify(o));
-const total = +process.argv[2] || 200, diff = process.argv[3] || 'normal';
+const total = +process.argv[2] || 200, diff = process.argv[3] || 'normal', only = process.argv[4];
+const YEARS = Object.keys(D.years), yearOf = i => only || YEARS[i % YEARS.length];
+if (!D.difficulties[diff] || (only && !D.years[only])) { console.error('难度可选 easy / normal / hard；年景可选 ' + YEARS.join(' / ')); process.exit(1); }
 
 /* ---------- 规则单元测试 ---------- */
 // 座位：0、1 年兽；2 灶婆；3 更夫；4 账房；5 门神；6 灶婆
@@ -87,19 +89,60 @@ console.log(`规则单元测试通过；语料 ${DL.count()} 条`);
   assert(A.belief(v, -1, r, 1).sus[1] < A.belief(v, -1, r, 0).sus[1] + 1e-9);
 }
 
+/* ---------- 年景 ---------- */
+{ // 同一种子换年景，身份与醉汉不变；random 可复现且四种都会出现
+  const mk = year => G.createGame({ seed: 'year', seats, options: { year } }), base = JSON.stringify(mk('plain').seats);
+  YEARS.forEach(y => assert.equal(JSON.stringify(mk(y).seats), base));
+  assert.equal(new Set([...Array(60).keys()].map(i => G.createGame({ seed: 'r' + i, seats, options: { year: 'random' } }).year)).size, YEARS.length);
+  assert.throws(() => mk('x'), /年景/);
+}
+{ // 瑞雪：脚印数 = 动手的年兽 + 守人的门神，平常年不公布
+  const y = k => s => { s.year = k; };
+  let s = night(fixed(y('snow')), 2, 6); assert.equal(G.viewFor(s, 3).nights[0].steps, 2);
+  assert.equal(G.viewFor(night(fixed(y('snow')), -1, 6), 3).nights[0].steps, 1);
+  assert.equal(G.viewFor(night(fixed(), 2, 6), 3).nights[0].steps, undefined);
+  // 贴中年兽则只剩门神一行；贴错人又挡下偷窃则有两行，被贴的人洗清嫌疑
+  s = night(vote(talk(s), [2, 2, 0, 0, 0, 0, 0]), 3, 4); let v = G.viewFor(s, 6); assert.equal(v.nights[1].steps, 1);
+  const hot = A.belief(v, -1).sus[0];
+  s = night(vote(talk(night(fixed(y('snow')), 2, 6)), [3, 3, 3, -1, -1, 3, -1]), 4, 4); v = G.viewFor(s, 6); assert.equal(v.nights[1].robbed, -1); assert.equal(v.nights[1].steps, 2);
+  assert(A.belief(v, -1).sus[3] < 0.1 && hot > 0.5, '脚印应能洗清或坐实被贴的人');
+  assert(A.evidence(v, 6, A.record(v)).some(e => e.target === 3 && e.reason === 'stepclear'));
+}
+{ // 托梦：第二天公布，至少一只，且只在托梦年
+  for (let i = 0; i < 40; i++) { let s = fixed(x => { x.year = 'dream'; x.rngState = i; }); s = night(s, 2, 6); assert.equal(G.viewFor(s, 3).dream, null); s = night(vote(talk(s), Array(7).fill(-1)), 3, 4); const t = G.viewFor(s, 3).dream.targets; assert.equal(new Set(t).size, 3); assert(t.some(x => x < 2)); }
+}
+{ // 大雾：谁投了谁不外泄
+  const by = [2, 3, 0, 0, 0, 0, 0], s = vote(talk(night(fixed(x => { x.year = 'fog'; }), 2, 6)), by), v = G.viewFor(s, 4);
+  assert.equal(v.votes[0].by, null); assert.equal(v.votes[0].count[0], 5); assert(!v.log.some(e => /→/.test(e.text) || e.data.by), '日志泄露了匿名票');
+  assert.deepEqual(G.viewFor(s, 'god').votes[0].by, by);
+}
+
+/* ---------- 年兽不留破绽：会问同伴，也会假装认醉 ---------- */
+function tells() {
+  let ask = 0, sham = 0;
+  for (let i = 0; i < 40; i++) { const s = play('tell-' + i, false).s; s.statements.forEach(st => { if (s.seats[st.seat].role === 'beast') st.claims.forEach(c => { if (c.k === 'ask' && s.seats[c.target].role === 'beast') ask++; if (c.k === 'drunk') sham++; }); }); }
+  if (D.difficulties[diff].plan) assert(ask > 0 && sham > 0, `破绽：问同伴 ${ask} 次，认醉 ${sham} 次`);
+}
+
 /* ---------- 真人随时入座、乱打、离席 ---------- */
 function fuzz(seed) {
   const rng = A.makeRng(seed + 'kk'), pick = l => l[Math.floor(rng() * l.length)];
-  let s = G.createGame({ seed, seats }), steps = 0;
-  const t = A.createTable(seed, seats, diff);
+  let s = G.createGame({ seed, seats, options: { year: yearOf(+seed.split('-')[1]) } }), steps = 0;
+  let t = A.createTable(seed, seats, diff);
   const some = (l, n) => { l = l.slice(); const o = []; while (o.length < n) o.push(l.splice(Math.floor(rng() * l.length), 1)[0]); return o; };
   while (!G.isOver(s)) {
     assert(++steps < 400, '真人局步数超限');
+    if (rng() < 0.05) [s, t] = [clone(s), A.unpackTable(clone(A.packTable(t)))]; // 随时存档、读档
     let me = s.seats.findIndex(p => p.human);
     if (rng() < 0.12) { me = me < 0 ? Math.floor(rng() * 7) : -1; s = G.setHuman(s, me, me >= 0); }
     const a = A.nextAction(s, t);
     if (a) { s = G.applyAction(s, a); continue; }
     if (rng() < 0.15) { s = G.applyAction(s, A.act(s, t, me)); continue; } // 替我决定
+    if (rng() < 0.15) { // 锦囊：给出的主意必须合法，且不改动牌桌
+      const before = JSON.stringify([s, A.packTable(t)]), a = A.advise(s, t, me); assert.equal(JSON.stringify([s, A.packTable(t)]), before, '锦囊改动了牌桌'); assert(a.reason);
+      if (a.type === 'speak') { const d = DL.compose(G.viewFor(s, me), me, a.claims, { rng, persona: null }); a.say = d.say; a.tpl = d.tpl; }
+      s = G.applyAction(s, a); continue;
+    }
     const l = G.legalActions(s, me)[0], o = [0, 1, 2, 3, 4, 5, 6].filter(i => i !== me);
     if (l.type === 'speak') {
       const v = G.viewFor(s, me), rec = A.record(v), role = pick(D.villagerRoles.filter(r => D.roles[r].nights[0] <= s.round)), R = D.roles[role], tg = pick(o);
@@ -114,18 +157,20 @@ function fuzz(seed) {
   }
   s.log.filter(e => e.kind === 'say').forEach(e => assert(!/[{}]|undefined|null|NaN/.test(e.text), '坏句子：' + e.text));
   X.awards(G.viewFor(s, 'god'));
+  X.timeline(G.viewFor(s, 'god')).forEach(r => assert(Math.abs(r.reduce((a, b) => a + b, 0) - 2) < 1e-6, '风向之和应为 2'));
 }
 for (let i = 0; i < 150; i++) { try { fuzz('fuzz-' + i); } catch (e) { e.message = `fuzz-${i}：${e.message}`; throw e; } }
 console.log('真人随机入座、乱打、离席 150 局通过');
 
 /* ---------- 全 AI 对局 ---------- */
 let maxMs = 0;
-function play(seed, deep) {
-  let s = G.createGame({ seed, seats }), steps = 0;
-  const t = A.createTable(seed, seats, diff), acts = [];
+function play(seed, deep, reload) {
+  let s = G.createGame({ seed, seats, options: { year: yearOf(+seed.split('-')[1]) } }), steps = 0;
+  let t = A.createTable(seed, seats, diff); const acts = [];
   while (!G.isOver(s)) {
     assert(++steps < 250, '步数超限');
     if (deep) fairness(s, t);
+    if (reload && steps % 7 === 0) [s, t] = [clone(s), A.unpackTable(clone(A.packTable(t)))];
     const t0 = process.hrtime.bigint();
     const a = A.nextAction(s, t);
     maxMs = Math.max(maxMs, Number(process.hrtime.bigint() - t0) / 1e6);
@@ -146,6 +191,7 @@ function fairness(s, t) {
     x.seats[o[0]].role = 'men'; x.seats[o[1]].role = 'beast'; x.seats[o[2]].info = [];
     x.nights.forEach(n => { n.note = '改'; n.goer = 3; n.target = 2; n.guard = 1; });
   }
+  if (s.year === 'fog') x.votes.forEach(v => v.by.reverse());
   x.rngState = 1; x.seed = 'x';
   const v1 = G.viewFor(s, seat), v2 = G.viewFor(x, seat);
   assert.deepStrictEqual(v2, v1, '视图泄露隐藏信息');
@@ -169,17 +215,20 @@ function checkText(s) {
     assert(c.refs.length >= 2 && c.refs.every(r => r <= st.sid && s.statements[r].claims.some(x => x.k === 'info' || x.k === 'role')), '矛盾缺少出处');
   }));
 }
-const st = { beast: 0, hit: [0, 0, 0], lost: 0, steps: 0, seal: 0, sealHit: 0 };
+tells();
+const st = { year: {}, beast: 0, hit: [0, 0, 0], lost: 0, steps: 0, seal: 0, sealHit: 0 };
 for (let i = 0; i < total; i++) {
-  const seed = 'sim-' + i, r = play(seed, i < 10);
+  const seed = 'sim-' + i, r = play(seed, i < 12);
   checkText(r.s);
   X.awards(G.viewFor(r.s, 'god')).forEach(a => assert(a.seat >= 0 && a.seat < 7 && !/undefined|NaN/.test(a.why), '评语有误'));
-  if (i < 20) assert.deepEqual(play(seed).acts, r.acts, '同种子不可复现');
-  if (r.s.result.side === 'beast') st.beast++;
+  if (i < 20) assert.deepEqual(play(seed, false, true).acts, r.acts, '同种子不可复现，或存档读档后走样');
+  const y = st.year[r.s.year] = st.year[r.s.year] || [0, 0]; y[1]++;
+  if (r.s.result.side === 'beast') { st.beast++; y[0]++; }
   st.hit[r.s.final.hit]++; st.lost += r.s.lost; st.steps = Math.max(st.steps, r.steps);
   r.s.votes.forEach(v => { if (v.sealed >= 0) { st.seal++; if (r.s.seats[v.sealed].role === 'beast') st.sealHit++; } });
 }
 const p = x => (x / total * 100).toFixed(1) + '%';
 console.log(`${total} 局（${D.difficulties[diff].name}）全部正常终局：年兽胜率 ${p(st.beast)}；揭穿 2/1/0 只 ${st.hit.slice().reverse().map(p).join(' / ')}`);
 console.log(`平均丢福 ${(st.lost / total).toFixed(2)}；每局贴符 ${(st.seal / total).toFixed(2)} 次，贴中 ${(st.sealHit / st.seal * 100).toFixed(0)}%；单局最多 ${st.steps} 步；单次决策最长 ${maxMs.toFixed(1)} 毫秒`);
+console.log('各年景年兽胜率：' + Object.keys(st.year).map(k => `${D.years[k].name} ${(st.year[k][0] / st.year[k][1] * 100).toFixed(1)}%（${st.year[k][1]} 局）`).join('，'));
 module.exports = { play };

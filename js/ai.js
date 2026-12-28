@@ -3,17 +3,21 @@
   const NS = root.NianShou = root.NianShou || {};
   const D = NS.data, G = NS.game, DL = NS.dialogue, N = D.N;
   const ids = [...Array(N).keys()];
-  const EPS = 0.02;
+  const EPS = 0.02, NIL = 1e-4; // 不太可能 / 按规则绝无可能
 
   function makeRng(seed) {
     let a = G.hashSeed(seed);
-    return () => {
+    const next = () => {
       a = (a + 0x6D2B79F5) | 0;
       let t = Math.imul(a ^ (a >>> 15), a | 1);
       t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
+    next.save = () => a; next.load = x => { a = x; return next; }; // 供存档续局
+    return next;
   }
+  /* 大雾年不公布谁投了谁；终局视图里虽能看到，推算时也不用，免得风向前后不一 */
+  const ballots = view => view.year === 'fog' ? [] : view.votes;
 
   /* ---------- 公开记录整理 ---------- */
   const keyOf = c => [c.role, c.night, c.targets.join(), c.result].join('|');
@@ -48,22 +52,28 @@
   function pOut(w, c, view, rec, seat) {
     const n = view.nights[c.night - 1], sealed = n ? n.sealed : view.sealed;
     const isB = t => t === w.a || t === w.b;
-    const go = isB(sealed) ? 0 : !n ? 0.85 : n.robbed >= 0 ? 1 : 0.65;
+    const steps = n && n.steps != null ? n.steps : -1; // 瑞雪年的脚印
+    const go = isB(sealed) ? 0 : !n ? 0.85 : n.robbed >= 0 ? 1 : steps >= 0 ? +(steps === 2) : 0.65;
+    const menOut = steps < 0 ? -1 : steps - (n.robbed >= 0 || steps === 2 ? 1 : 0);
     const nb = c.targets.filter(isB).length;
     let no = nb === 2 ? 1 - go : nb ? 1 - go / 2 : 1;
     const men = ids.filter(i => rec[i].role === 'men' && !isB(i)), blank = ids.filter(i => !rec[i].role && !isB(i) && i !== seat);
-    for (const t of c.targets) if (!isB(t) && t !== sealed) {
+    if (menOut) for (const t of c.targets) if (!isB(t) && t !== sealed) {
       if (men.includes(t)) no *= 0.1;
       else if (!men.length && blank.includes(t)) no *= 1 - 0.7 / Math.max(2, blank.length);
     }
     return 1 - no;
   }
 
-  function likeReport(w, rep, view, rec) {
-    const c = rep.c, a = w.a, b = w.b, me = rep.seat;
-    if (c.role === 'men' || c.role === 'beast') return 1; // 守护报告在 worlds 里结合丢福情况计算
+  function likeReport(w, rep, view, rec, read) {
+    const c = rep.c, a = w.a, b = w.b, me = rep.seat, liar = me === a || me === b;
+    // 年兽编消息时偏爱替同伴洗白，按统计得来的比例折算
+    const lie = () => { const l = D.tuning.lie[c.role + (c.result == null ? '' : +c.result)]; return l && read ? Math.pow(l[c.targets.includes(me === a ? b : a) ? 0 : 1], read) : 1; };
+    if (c.role === 'men') return liar ? lie() : 1; // 守护报告在 worlds 里结合丢福情况计算
+    if (c.role === 'beast') return 1;
     const base = c.role === 'zhang' ? 0.45 : 0.5;
-    if (me === a || me === b || me === w.d1 || me === w.d2) return base;
+    if (liar) return base * lie();
+    if (me === w.d1 || me === w.d2) return base;
     const isB = t => t === a || t === b;
     let p;
     if (c.role === 'zao') p = c.targets.some(isB) === c.result ? 1 : EPS;
@@ -77,7 +87,7 @@
     const m = ids.map(() => Array(N).fill(1));
     if (!read) return m;
     const T = D.tuning.bond, pow = x => Math.pow(x, read);
-    for (const v of view.votes) v.by.forEach((t, i) => { if (t >= 0) ids.forEach(j => { if (j !== i) m[i][j] *= pow(j === t ? T.vote : T.noVote); }); });
+    for (const v of ballots(view)) v.by.forEach((t, i) => { if (t >= 0) ids.forEach(j => { if (j !== i) m[i][j] *= pow(j === t ? T.vote : T.noVote); }); });
     const seen = new Set();
     for (const st of view.statements) for (const c of st.claims) {
       if (c.k !== 'suspect' && c.k !== 'trust') continue;
@@ -86,6 +96,13 @@
       seen.add(key); m[st.seat][c.target] *= pow(c.k === 'suspect' ? T.suspect : T.trust);
     }
     return m;
+  }
+
+  /* 门神当夜出过门的可能：看自称门神的村民是否被贴符 */
+  function pMen(rec, n, isB) {
+    const c = ids.filter(i => rec[i].role === 'men'), real = c.filter(i => !isB(i));
+    if (real.length) return real.includes(n.sealed) ? 0.03 : 0.97;
+    return c.length ? 0.4 : 0.65;
   }
 
   /* who：以谁的眼光看；-1 为「众人眼中」。知道自己身份的村民会排除自己。 */
@@ -110,19 +127,26 @@
       }
       const isB = t => t === a || t === b;
       for (const n of view.nights) {
-        if (n.robbed >= 0) { if (n.sealed >= 0 && isB(n.sealed)) w *= EPS; if (isB(n.robbed)) w *= 0.15; }
-        else if (!(n.sealed >= 0 && isB(n.sealed))) {
-          // 平安夜多半是门神挡下：被守的人因此像人，除非守的人在说谎
-          const g = guards.find(x => x.c.night === n.round && !isB(x.seat));
-          w *= g ? (isB(g.c.targets[0]) ? 0.12 : 0.5) : 0.35;
+        const shut = n.sealed >= 0 && isB(n.sealed), pm = n.steps == null ? 1 : pMen(rec, n, isB);
+        if (n.robbed >= 0) {
+          if (shut) w *= NIL;
+          if (isB(n.robbed)) w *= 0.15;
+          if (n.steps != null) w *= Math.max(EPS, n.steps === 2 ? pm : 1 - pm);
+        } else if (shut) { if (n.steps != null) w *= Math.max(NIL, [1 - pm, pm, 0][n.steps]); }
+        else {
+          // 没镇住年兽却平安：要么门神恰好守中（被守的人因此像人），要么年兽收手；两样都不常见
+          const Q = D.tuning.quiet, g = guards.find(x => x.c.night === n.round && !isB(x.seat));
+          const block = g && isB(g.c.targets[0]) ? Q.blockBeast : Q.block, hold = n.sealed >= 0 ? Q.hold : 0.01;
+          w *= n.steps == null ? hold + block : Math.max(NIL, [hold * (1 - pm), hold * pm, block * pm][n.steps]);
         }
       }
+      if (view.dream) w *= [NIL, 1, 2][view.dream.targets.filter(isB).length]; // 三人里有两只时，被念到的机会翻倍
       let can = vill.filter(i => rec[i].role !== 'men');
       if (can.length < 2) can = vill;
       const pairs = can.length * (can.length - 1) / 2;
       // 消息的可信度只取决于年兽是谁、报的人醉没醉，先算好再套进各种醉汉组合
       const like = reports.map(rep => ({
-        seat: rep.seat, sober: likeReport({ a, b, d1: -1, d2: -1 }, rep, view, rec), drunk: likeReport({ a, b, d1: rep.seat, d2: -1 }, rep, view, rec)
+        seat: rep.seat, sober: likeReport({ a, b, d1: -1, d2: -1 }, rep, view, rec, read), drunk: likeReport({ a, b, d1: rep.seat, d2: -1 }, rep, view, rec, read)
       }));
       for (let x = 0; x < can.length; x++) for (let y = x + 1; y < can.length; y++) {
         const o = { a, b, d1: can[x], d2: can[y], w: w / pairs };
@@ -232,13 +256,16 @@
       }
     }
     for (const n of view.nights) {
-      if (n.sealed >= 0) { if (n.robbed >= 0) add('trust', n.sealed, 'sealrob', 1); else add('suspect', n.sealed, 'peace', 0.45); }
+      if (n.sealed >= 0) { if (n.robbed >= 0) add('trust', n.sealed, 'sealrob', 1); else if (n.steps === 2) add('trust', n.sealed, 'stepclear', 1); else add('suspect', n.sealed, 'peace', n.steps == null ? 0.6 : 0.8); }
+      // 雪地上没有门神的脚印，自称门神又没被贴符的人就在说谎
+      if (n.steps != null && n.steps < (n.robbed >= 0 ? 2 : 1)) rec.forEach((r, t) => { if (r.role === 'men' && n.sealed !== t) add('suspect', t, 'nosteps', 1, [], { 夜: night(n.round), 脚印: n.steps ? '只有年兽那一行脚印' : '一行脚印也没有' }); });
       if (n.robbed >= 0) add('trust', n.robbed, 'robbed', 0.6);
       else for (const g of all) if (g.c.role === 'men' && g.c.night === n.round && !(n.sealed >= 0)) add('trust', g.c.targets[0], 'guarded', 0.65, [g.sid], { 甲: g.seat === seat ? '我' : sh(g.seat), 夜: night(n.round) });
       // 贴着符仍丢福，说明贴错了人；投过这一票的都有嫌疑
-      const v = n.sealed >= 0 && n.robbed >= 0 && view.votes.find(x => x.round === n.round - 1);
+      const v = n.sealed >= 0 && n.robbed >= 0 && ballots(view).find(x => x.round === n.round - 1);
       if (v) v.by.forEach((t, i) => { if (t === n.sealed) add('suspect', i, 'misvote', 0.4, [], { 天: D.dayName[v.round], 甲: t === seat ? '我' : sh(t) }); });
     }
+    if (view.dream) view.dream.targets.forEach(t => add('suspect', t, 'dream', 0.55));
     ids.forEach(t => { add('suspect', t, 'gut', 0.05); add('trust', t, 'gutTrust', 0.05); });
     return out;
   }
@@ -254,14 +281,15 @@
       const n = view.nights.find(x => x.round <= heardUpTo && R.nights.includes(x.round) && x.sealed !== target && x.robbed !== target && !r.reports.some(q => q.c.night === x.round));
       if (n) out.push({ topic: 'info', w: 0.6, slots: { 夜: D.nightName[n.round] } });
     }
-    const v = view.votes[view.votes.length - 1];
+    const v = ballots(view).slice(-1)[0];
     if (v && v.by[target] >= 0) out.push({ topic: 'vote', w: v.by[target] === seat ? 0.8 : 0.35, slots: { 天: D.dayName[v.round], 甲: v.by[target] === seat ? '我' : DL.short(view, v.by[target]) } });
     return out.map(o => Object.assign({ k: 'ask', target }, o));
   }
 
   /* ---------- 记忆 ---------- */
-  function newMemory(seat, persona, rng) {
-    return { seat, bias: ids.map(() => (rng() * 2 - 1) * D.tuning.bias * persona.bias), cover: null, fake: {}, mood: '平静', calm: 0, moodRound: '' };
+  function newMemory(seat, persona, rng, difficulty) {
+    const k = (D.difficulties[difficulty] || D.difficulties.normal).bias;
+    return { seat, bias: ids.map(() => (rng() * 2 - 1) * D.tuning.bias * persona.bias * k), cover: null, fake: {}, mood: '平静', calm: 0, moodRound: '' };
   }
 
   function accusers(view, seat, sinceRound) {
@@ -337,7 +365,7 @@
     const rec2 = T.rec.map(r => Object.assign({}, r)); rec2[seat].role = role;
     const ws = worlds(view, rec2, -1, T.iq.read);
     return softmax(list, c => {
-      const s = summarize(ws.map(o => ({ a: o.a, b: o.b, d1: o.d1, d2: o.d2, w: o.w * likeReport(o, { c, seat }, view, rec2) })));
+      const s = summarize(ws.map(o => ({ a: o.a, b: o.b, d1: o.d1, d2: o.d2, w: o.w * likeReport(o, { c, seat }, view, rec2, T.iq.read) })));
       return -(s.sus[seat] + s.sus[mate]) / 2;
     }, temp, rng);
   }
@@ -413,7 +441,7 @@
     view.statements.filter(s => s.round === view.round && s.seat !== T.seat).forEach(s => s.claims.forEach(c => { if (c.k === 'suspect') heat[c.target]++; if (c.k === 'trust') heat[c.target] -= 0.5; }));
     const cand = ids.filter(i => i !== T.seat);
     if (T.beast) {
-      const risk = T.iq.plan && spec.type === 'vote' ? exposure(T, 'vote') : () => 0;
+      const risk = T.iq.plan && spec.type === 'vote' && view.year !== 'fog' ? exposure(T, 'vote') : () => 0;
       const hot = i => T.pub.sus[i] + heat[i] * 0.05 - D.tuning.guile * risk(i);
       const top = cand.slice().sort((a, b) => hot(b) - hot(a))[0];
       if (spec.type === 'vote' && top === T.mate && rng() < D.tuning.busVote) return { target: T.mate, reason: `${sh(T.mate)}保不住了，跟票自保` };
@@ -465,6 +493,9 @@
     const drunkP = beast ? 0 : T.own.drunk[seat];
     if (!beast && !me.drunk && me.reports.length && drunkP > 0.6) cands.push({ c: { k: 'drunk' }, u: 2.4, why: `自己醉酒的可能有 ${pct(drunkP)}` });
 
+    // 年兽被疑得紧时也会假装认醉，否则「认醉」就成了好人证明
+    if (beast && T.iq.plan && !me.drunk && me.reports.length && T.pub.sus[seat] > 0.35 && rng() < D.tuning.sham) cands.push({ c: { k: 'drunk' }, u: 2.4, why: '假装认醉，把编的消息推给酒' });
+
     const other = ids.filter(i => i !== seat);
     // 同伴已经很可疑、而指认他能洗清自己时，更愿意切割
     const cut = beast && T.iq.plan ? Math.max(0, -exposure(T, 'suspect')(T.mate)) * D.tuning.cut : 0;
@@ -495,9 +526,9 @@
       cands.push({ c: { k: 'trust', target: Tt, reason: e.reason, refs: e.refs, slots: e.slots }, u: 0.6 + (e.weight > 0.1 ? 0.7 : 0), why: beast && Tt === T.mate ? '替同伴说句好话' : `${sh(Tt)}看着干净` });
     }
     if (view.round < D.ROUNDS || view.circle === 1) {
-      const asks = rest.filter(t => !(beast && t === T.mate) && !view.questions.some(q => q.to === t && !q.answered) && !saidToday('ask', t))
-        .flatMap(t => askTopics(view, seat, t, rec).map(a => ({ a, s: a.w + feel(t) * 0.4 + rng() * 0.2 }))).sort((a, b) => b.s - a.s);
-      if (asks.length) { const a = asks[0].a; cands.push({ c: { k: 'ask', target: a.target, topic: a.topic, slots: a.slots }, u: 0.7 + a.w * 0.8 + p.ask * 1.5, why: `想听${sh(a.target)}亲口解释` }); }
+      const asks = rest.filter(t => !(beast && !T.iq.plan && t === T.mate) && !view.questions.some(q => q.to === t && !q.answered) && !saidToday('ask', t))
+        .flatMap(t => askTopics(view, seat, t, rec).map(a => ({ a, s: a.w + (beast ? T.pub.sus[t] : feel(t)) * 0.4 + rng() * 0.2 }))).sort((a, b) => b.s - a.s);
+      if (asks.length) { const a = asks[0].a; cands.push({ c: { k: 'ask', target: a.target, topic: a.topic, slots: a.slots }, u: 0.7 + a.w * 0.8 + p.ask * 1.5, why: beast && a.target === T.mate ? '当众问一句同伴，免得显得太亲近' : `想听${sh(a.target)}亲口解释` }); }
     }
     if (!today.some(c => c.k === 'silent')) cands.push({ c: { k: 'silent' }, u: 0.1, why: '暂时不表态' });
 
@@ -546,13 +577,13 @@
   }
 
   /* 统一入口：只能传入 viewFor 的结果 */
-  function decide(view, memory, persona, rng, difficulty) {
+  function decide(view, memory, persona, rng, difficulty, keep) {
     const iq = D.difficulties[difficulty] || D.difficulties.normal, temp = iq.temp, spec = view.me.legal[0];
     const T = think(view, memory, persona, iq);
     const r = spec.type === 'night' ? decideNight(view, T, spec, temp, rng)
       : spec.type === 'speak' ? decideSpeech(view, T, spec, temp, rng) : decideVote(view, T, spec, temp, rng);
     const action = Object.assign({ type: spec.type, seat: view.me.seat }, r);
-    if (action.claims) action.claims = action.claims.map(c => { const x = Object.assign({}, c); delete x.slots; delete x.turn; return x; });
+    if (action.claims && !keep) action.claims = action.claims.map(c => { const x = Object.assign({}, c); delete x.slots; delete x.turn; return x; });
     return { action, say: r.say || '', reason: r.reason };
   }
 
@@ -560,11 +591,19 @@
   function createTable(seed, seats, difficulty) {
     const personas = seats.map(s => D.chars.find(c => c.key === s.persona));
     const rngs = ids.map(i => makeRng(seed + '#ai' + i));
-    return { difficulty, personas, rngs, side: makeRng(seed + '#aside'), mem: ids.map(i => newMemory(i, personas[i], rngs[i])), asideTag: '' };
+    return { difficulty, personas, rngs, side: makeRng(seed + '#aside'), mem: ids.map(i => newMemory(i, personas[i], rngs[i], Array.isArray(difficulty) ? difficulty[i] : difficulty)), asideTag: '' };
   }
   function act(state, table, seat) {
     return decide(G.viewFor(state, seat), table.mem[seat], table.personas[seat], table.rngs[seat], Array.isArray(table.difficulty) ? table.difficulty[seat] : table.difficulty).action;
   }
+  /* 锦囊：用高手的脑子、不带个人直觉替某座位想一手；不动用牌桌的随机数和记忆 */
+  function advise(state, table, seat) {
+    const m = JSON.parse(JSON.stringify(table.mem[seat])); m.bias = ids.map(() => 0);
+    return decide(G.viewFor(state, seat), m, table.personas[seat], makeRng(`tip${state.seed}-${state.log.length}`), 'hard', true).action;
+  }
+  /* 存档用：把闭包里的随机数状态取出、放回 */
+  const packTable = t => JSON.parse(JSON.stringify(Object.assign({}, t, { personas: t.personas.map(p => p.key), rngs: t.rngs.map(r => r.save()), side: t.side.save() })));
+  const unpackTable = x => Object.assign({}, x, { personas: x.personas.map(k => D.chars.find(c => c.key === k)), rngs: x.rngs.map(a => makeRng('').load(a)), side: makeRng('').load(x.side) });
   /* 插话：每圈至多一次，概率 25%；被贴符者入夜前可说一句 */
   function aside(state, table) {
     const v = G.viewFor(state, -1);
@@ -594,5 +633,5 @@
     return seat == null ? null : act(state, table, seat);
   }
 
-  NS.ai = { decide, record, belief, evidence, askTopics, incompatible, createTable, nextAction, act, makeRng, newMemory };
+  NS.ai = { decide, record, belief, evidence, askTopics, incompatible, createTable, packTable, unpackTable, advise, nextAction, act, makeRng, newMemory };
 })(typeof window !== 'undefined' ? window : globalThis);
