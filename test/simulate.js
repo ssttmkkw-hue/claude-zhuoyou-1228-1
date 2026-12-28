@@ -1,7 +1,7 @@
 /* 无头测试：node test/simulate.js [局数] [难度]   规则单元测试 + 全 AI 对局统计 */
 const assert = require('assert');
-for (const f of ['data', 'game', 'dialogue', 'ai']) require('../js/' + f + '.js');
-const { data: D, game: G, ai: A, dialogue: DL } = globalThis.NianShou;
+for (const f of ['data', 'game', 'dialogue', 'ai', 'extra']) require('../js/' + f + '.js');
+const { data: D, game: G, ai: A, dialogue: DL, extra: X } = globalThis.NianShou;
 const seats = D.chars.map(c => ({ name: c.name, persona: c.key, human: false }));
 const clone = o => JSON.parse(JSON.stringify(o));
 const total = +process.argv[2] || 200, diff = process.argv[3] || 'normal';
@@ -68,7 +68,58 @@ assert(DL.count() >= 250);
 for (const k of ['role', 'info', 'suspect', 'trust', 'ask', 'drunk', 'silent']) { assert(DL.lines[k].gen.length >= 6); D.chars.forEach(c => assert(DL.lines[k][c.key].length >= 4)); }
 console.log(`规则单元测试通过；语料 ${DL.count()} 条`);
 
+/* ---------- 押注与评语 ---------- */
+{
+  const b = i => i < 2;
+  assert.deepEqual(X.scoreBet([{ seat: 0, round: 1 }, { seat: 1, round: 3 }], b), { hits: 2, points: 8 });
+  assert.deepEqual(X.scoreBet([{ seat: 0, round: 2 }, { seat: 5, round: 1 }], b), { hits: 1, points: 2 });
+  assert.deepEqual(X.scoreBet([], b), { hits: 0, points: 0 });
+}
+
+/* ---------- 推理 ---------- */
+{ // 年兽 0、1；门神 5 守住 6 且无人贴符：公开报出后，6 应比先前更像人
+  let s = night(fixed(), 6, 6); assert.equal(s.nights[0].robbed, -1);
+  const v = G.viewFor(s, 5), own = A.belief(v, 5).sus;
+  assert(own[6] < Math.min(...[0, 1, 2, 3, 4].map(i => own[i])), '门神应看出被守的人多半是人');
+}
+{ // 投过对方的两人不像一伙
+  const s = vote(talk(night(fixed(), 2, 6)), [1, -1, -1, -1, -1, -1, -1]), v = G.viewFor(s, 6), r = A.record(v);
+  assert(A.belief(v, -1, r, 1).sus[1] < A.belief(v, -1, r, 0).sus[1] + 1e-9);
+}
+
+/* ---------- 真人随时入座、乱打、离席 ---------- */
+function fuzz(seed) {
+  const rng = A.makeRng(seed + 'kk'), pick = l => l[Math.floor(rng() * l.length)];
+  let s = G.createGame({ seed, seats }), steps = 0;
+  const t = A.createTable(seed, seats, diff);
+  const some = (l, n) => { l = l.slice(); const o = []; while (o.length < n) o.push(l.splice(Math.floor(rng() * l.length), 1)[0]); return o; };
+  while (!G.isOver(s)) {
+    assert(++steps < 400, '真人局步数超限');
+    let me = s.seats.findIndex(p => p.human);
+    if (rng() < 0.12) { me = me < 0 ? Math.floor(rng() * 7) : -1; s = G.setHuman(s, me, me >= 0); }
+    const a = A.nextAction(s, t);
+    if (a) { s = G.applyAction(s, a); continue; }
+    if (rng() < 0.15) { s = G.applyAction(s, A.act(s, t, me)); continue; } // 替我决定
+    const l = G.legalActions(s, me)[0], o = [0, 1, 2, 3, 4, 5, 6].filter(i => i !== me);
+    if (l.type === 'speak') {
+      const v = G.viewFor(s, me), rec = A.record(v), role = pick(D.villagerRoles.filter(r => D.roles[r].nights[0] <= s.round)), R = D.roles[role], tg = pick(o);
+      const info = { k: 'info', role, night: pick(R.nights.filter(n => n <= s.round)), targets: some(o, R.pick) }; if (R.pick === 2) info.result = rng() < 0.5;
+      const e = pick(A.evidence(v, me, rec).filter(x => x.target === tg)), q = pick(A.askTopics(v, me, tg, rec));
+      const claims = [pick([{ k: 'role', role: pick(Object.keys(D.roles)) }, info, { k: e.k, target: tg, reason: e.reason, refs: e.refs, slots: e.slots }, { k: 'drunk' }])].concat(rng() < 0.5 ? [q] : []);
+      const d = DL.compose(v, me, claims, { rng, persona: null });
+      assert(!/[{}]|undefined|null|NaN/.test(d.say), '坏句子：' + d.say);
+      s = G.applyAction(s, { type: 'speak', seat: me, claims, say: d.say, tpl: d.tpl });
+    } else if (l.type === 'vote') s = G.applyAction(s, { type: 'vote', seat: me, target: pick(l.targets) });
+    else s = G.applyAction(s, { type: l.type, seat: me, targets: some(l.targets, l.pick) });
+  }
+  s.log.filter(e => e.kind === 'say').forEach(e => assert(!/[{}]|undefined|null|NaN/.test(e.text), '坏句子：' + e.text));
+  X.awards(G.viewFor(s, 'god'));
+}
+for (let i = 0; i < 150; i++) { try { fuzz('fuzz-' + i); } catch (e) { e.message = `fuzz-${i}：${e.message}`; throw e; } }
+console.log('真人随机入座、乱打、离席 150 局通过');
+
 /* ---------- 全 AI 对局 ---------- */
+let maxMs = 0;
 function play(seed, deep) {
   let s = G.createGame({ seed, seats }), steps = 0;
   const t = A.createTable(seed, seats, diff), acts = [];
@@ -86,7 +137,6 @@ function play(seed, deep) {
   }
   return { s, acts, steps };
 }
-let maxMs = 0;
 /* 改动某座位看不到的隐藏信息，视图与决策都不应变化 */
 function fairness(s, t) {
   const seat = G.actors(s).find(i => !s.pending[i]), x = clone(s);
@@ -109,7 +159,7 @@ function checkText(s) {
     assert(!/[{}]|undefined|null|NaN/.test(e.text), '坏句子：' + e.text);
     if (i) assert.notEqual(e.text, says[i - 1].text, '连续重复');
     assert(e.text.length >= 8, '句子过短：' + e.text);
-    e.text.split(/[。！？]/).forEach(q => assert(q.length <= 45, '句子过长：' + q));
+    e.text.split(/[。！？…]+/).forEach(q => assert(q.length <= 45, '句子过长：' + q));
     const mine = says.filter(x => x.seat === e.seat); const k = mine.indexOf(e);
     if (k) assert.notEqual(e.text, mine[k - 1].text, '同一人连续重复');
   });
@@ -123,6 +173,7 @@ const st = { beast: 0, hit: [0, 0, 0], lost: 0, steps: 0, seal: 0, sealHit: 0 };
 for (let i = 0; i < total; i++) {
   const seed = 'sim-' + i, r = play(seed, i < 10);
   checkText(r.s);
+  X.awards(G.viewFor(r.s, 'god')).forEach(a => assert(a.seat >= 0 && a.seat < 7 && !/undefined|NaN/.test(a.why), '评语有误'));
   if (i < 20) assert.deepEqual(play(seed).acts, r.acts, '同种子不可复现');
   if (r.s.result.side === 'beast') st.beast++;
   st.hit[r.s.final.hit]++; st.lost += r.s.lost; st.steps = Math.max(st.steps, r.steps);

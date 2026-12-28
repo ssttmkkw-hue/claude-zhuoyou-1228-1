@@ -1,6 +1,6 @@
 /* 渲染、输入、对局调度 */
 (function (root) {
-  const NS = root.NianShou, D = NS.data, G = NS.game, A = NS.ai, DL = NS.dialogue, N = D.N;
+  const NS = root.NianShou, D = NS.data, G = NS.game, A = NS.ai, X = NS.extra, DL = NS.dialogue, N = D.N;
   const $ = id => document.getElementById(id);
   const ids = [...Array(N).keys()];
 
@@ -22,7 +22,7 @@
 
   /* ---------- 设置 ---------- */
   const KEY = 'nianshou-v1';
-  const cfg = { seat: -1, role: '', difficulty: 'normal', speed: '1', auto: false, stats: { games: 0, village: 0, beast: 0, kk: 0, kkWin: 0 } };
+  const cfg = { seat: -1, role: '', difficulty: 'normal', speed: '1', auto: false, wind: true, stats: { games: 0, village: 0, beast: 0, kk: 0, kkWin: 0, bets: 0, betHit: 0, betPts: 0, betBest: 0 } };
   try {
     const x = JSON.parse(localStorage.getItem(KEY)) || {};
     for (const k in cfg) if (typeof x[k] === typeof cfg[k] && x[k] !== null) cfg[k] = k === 'stats' ? Object.assign(cfg.stats, x[k]) : x[k];
@@ -34,6 +34,7 @@
   let shown = -1;          // 已展示到的日志编号
   let boardState = null;   // 座位区所对应的状态，避免抢先剧透
   let paused = false, human = -1, god = false, sawGod = false, played = false, marks = {}, stick = true, ended = false, panelKey = '';
+  let bets = [];           // 观战押注 [{seat, round}]
 
   const vp = () => god ? 'god' : human;
   const canSee = e => god || e.visibleTo === 'all' || (human >= 0 && e.visibleTo.includes(human));
@@ -43,7 +44,7 @@
   function newGame(seed) {
     clearTimer(); gen++;
     seed = seed || Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
-    human = cfg.seat; god = false; sawGod = false; played = human >= 0; marks = {}; ended = false; panelKey = ''; stick = true; paused = false; shown = -1;
+    human = cfg.seat; god = false; sawGod = false; played = human >= 0; marks = {}; bets = []; ended = false; panelKey = ''; stick = true; paused = false; shown = -1;
     const seats = D.chars.map((c, i) => ({ name: c.name, persona: c.key, human: i === human }));
     const force = human >= 0 && cfg.role ? { seat: human, role: cfg.role } : null;
     state = boardState = G.createGame({ seed, seats, options: { force } });
@@ -65,7 +66,7 @@
         while (shown < state.log.length - 1 && !canSee(state.log[shown + 1])) shown++;
         if (shown === state.log.length - 1) boardState = state;
         renderAll();
-        if (!paused && !single) schedule(() => pump(false), dwell(e.text));
+        if (!paused && !single) schedule(() => pump(false), dwell(e.text) * (e.data.cue === 'expose' ? 1.6 : 1));
         return;
       }
       boardState = state;
@@ -84,17 +85,17 @@
 
   function submit(action) {
     try { state = G.applyAction(state, action); } catch (e) { const x = $('panelErr'); if (x) x.textContent = e.message; return; }
-    panelKey = ''; $('panel').hidden = true; stick = true;
+    panelKey = ''; $('panel').hidden = true; stick = true; paused = false; // 已经行动，就接着往下走
     pump(false);
   }
 
   function finish() {
-    renderAll();
-    if (ended) return;
-    ended = true;
+    if (ended) { renderAll(); return; }
+    ended = true; renderAll();
     const r = G.isOver(state), st = cfg.stats;
     st.games++; st[r.side]++;
     if (human >= 0) { st.kk++; if (r.winners.includes(human)) st.kkWin++; }
+    if (bets.length) { const b = betResult(); st.bets++; st.betHit += b.hits; st.betPts += b.points; st.betBest = Math.max(st.betBest, b.points); }
     save(); showResult();
     autoNext();
   }
@@ -107,6 +108,26 @@
     };
     tick();
   }
+
+  /* ---------- 观战押注 ---------- */
+  const betResult = () => X.scoreBet(bets, i => state.seats[i].role === 'beast');
+  const betOpen = () => human < 0 && !played && !sawGod && !G.isOver(state);
+  function betPanel(p) {
+    const open = betOpen(), pt = X.betPoint(state.round);
+    const btn = i => {
+      const b = bets.find(x => x.seat === i);
+      return h('button', { type: 'button', 'data-bet': i, disabled: !open, 'aria-pressed': String(!!b), 'aria-label': `押${shortName(i)}是年兽${b ? `，已押，押中得 ${X.betPoint(b.round)} 分` : ''}`, onclick: () => {
+        if (!betOpen()) return;
+        if (b) bets = bets.filter(x => x !== b); else { bets.push({ seat: i, round: state.round }); if (bets.length > 2) bets.shift(); }
+        panelKey = ''; renderAll(); const e = p.querySelector(`[data-bet="${i}"]`); if (e) e.focus({ preventScroll: true });
+      } }, shortName(i), b ? h('small', {}, X.betPoint(b.round) + '分') : null);
+    };
+    p.replaceChildren(h('div', { class: 'betline' }, h('b', {}, '押两只年兽'), h('span', { class: 'note' }, open ? `现在押，每中一只 ${pt} 分，全中翻倍` : sawGod ? '看过上帝视角，已封盘' : '已封盘，等着揭晓')), h('div', { class: 'bets' }, ids.map(btn)));
+  }
+  function overPanel(p) {
+    p.replaceChildren(h('div', { class: 'row' }, h('button', { type: 'button', class: 'main', onclick: rematch }, '再来一局'), h('button', { type: 'button', onclick: () => { clearTimer(); showResult(); } }, '看结算')));
+  }
+  function rematch() { if (human >= 0 && cfg.seat !== human) { cfg.seat = human; cfg.role = ''; save(); } newGame(); }
 
   /* ---------- 渲染 ---------- */
   const char = i => D.chars.find(c => c.key === state.seats[i].persona);
@@ -125,13 +146,17 @@
     $('bPause').setAttribute('aria-pressed', String(paused));
     $('bView').textContent = god ? '上帝' : '悬念';
     $('bView').setAttribute('aria-pressed', String(god));
+    $('bSit').textContent = human >= 0 && !ended ? '离席' : '入座';
+    document.title = waiting() ? '轮到你了 · 年兽在席' : '年兽在席';
     $('bView').disabled = human >= 0 && !G.isOver(boardState);
     if (stick) { const s = $('stream'); s.scrollTop = s.scrollHeight; }
   }
 
+  /* 众人风向：只据公开信息推算每人是年兽的可能，谁看都一样 */
+  const windOf = (v, rec) => A.belief(v, -1, rec, 0.6).sus;
   let lastSeal = '';
   function renderSeats(v) {
-    const rec = A.record(v), focus = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.seat : null;
+    const rec = A.record(v), wind = cfg.wind ? windOf(v, rec) : null, focus = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.seat : null;
     const sealKey = v.sealed + '-' + v.round, stamp = v.sealed >= 0 && sealKey !== lastSeal; lastSeal = sealKey;
     $('table').replaceChildren(...ids.map(i => {
       const p = v.seats[i], cl = rec[i].role, a = (i / N) * 2 * Math.PI - Math.PI / 2, tags = [];
@@ -141,17 +166,32 @@
       tags.push(h('span', { class: 'tag' }, cl ? '自称' + D.roles[cl].name : '未报身份'));
       return h('button', {
         type: 'button', class: 'seat' + (v.turn === i ? ' turn' : '') + (i === human ? ' me' : ''), 'data-seat': i,
-        '--x': 50 + 38 * Math.cos(a) + '%', '--y': 50 + 41 * Math.sin(a) + '%', '--c': char(i).color,
+        '--x': 50 + 34 * Math.cos(a) + '%', '--y': 50 + 41 * Math.sin(a) + '%', '--c': char(i).color,
         'aria-label': `${p.name}，${cl ? '自称' + D.roles[cl].name : '未报身份'}，${p.fu ? '福字还在' : '丢了福字'}${v.sealed === i ? '，贴着红符' : ''}`,
         onclick: () => seatDialog(i)
       }, h('span', {}, face(i), h('span', { class: 'fu' + (p.fu ? '' : ' gone') }, h('i', {}, p.fu ? '福' : '空'))),
       h('span', { class: 'nm' }, shortName(i) + (i === human ? '·kk' : '')), tags,
+      wind ? h('span', { class: 'wind', '--w': Math.round(wind[i] * 100) + '%', 'aria-hidden': 'true' }) : null,
       v.sealed === i ? h('span', { class: 'seal' + (stamp ? ' stamp' : '') }, '符') : null,
       marks[i] ? h('span', { class: 'mark' }, marks[i]) : null);
     }));
     if (focus != null) { const b = $('table').children[focus]; if (b) b.focus({ preventScroll: true }); }
   }
 
+  /* 发言要点：把一段话里的声明压成小标签，扫一眼就明白 */
+  function chip(c) {
+    const T = c.target != null ? shortName(c.target) : '';
+    const n = c.targets ? c.targets.map(shortName).join('、') : '';
+    switch (c.k) {
+      case 'role': return ['role', '自称' + D.roles[c.role].name];
+      case 'info': return ['info', `${D.nightName[c.night]} ${n}` + (c.role === 'zao' ? (c.result ? ' 有年兽' : ' 都干净') : c.role === 'geng' ? (c.result ? ' 有人出门' : ' 没出门') : c.role === 'zhang' ? ' 恰一只' : ' 被守护')];
+      case 'suspect': return ['suspect', '疑 ' + T];
+      case 'trust': return ['trust', '信 ' + T];
+      case 'ask': return ['ask', '问 ' + T];
+      case 'drunk': return ['info', '认醉'];
+      default: return null;
+    }
+  }
   const LAB = { 'true': '真话', wrong: '错话（醉）', lie: '谎话', view: '看法' };
   function node(e) {
     const d = e.data;
@@ -159,7 +199,7 @@
       return h('div', { class: 'say' + (d.aside ? ' aside' : '') + (e.seat === human ? ' mine' : ''), '--c': char(e.seat).color }, face(e.seat),
         h('div', {}, h('div', { class: 'who' }, state.seats[e.seat].name + (e.seat === human ? ' · kk' : '') + (d.aside ? '（插话）' : ''),
           god && d.truth ? h('span', { class: 'lab ' + d.truth }, LAB[d.truth]) : null),
-        h('div', { class: 'txt' }, e.text), god && d.god ? h('div', { class: 'why' }, '心里想：' + d.god) : null));
+        h('div', { class: 'txt' }, e.text), d.claims && d.claims.some(chip) ? h('div', { class: 'chips' }, d.claims.map(chip).filter(Boolean).map(([k, t]) => h('span', { class: 'chip ' + k }, t))) : null, god && d.god ? h('div', { class: 'why' }, '心里想：' + d.god) : null));
     }
     if (d.cue === 'votes') return h('div', { class: 'sys votes' }, d.by.map((t, i) => h('span', {}, `${shortName(i)} → ${(Array.isArray(t) ? t : [t]).map(x => x < 0 ? '弃票' : shortName(x)).join('、')}`)));
     if (e.visibleTo !== 'all') {
@@ -176,7 +216,7 @@
   let boardView = null;
   function renderBoard(v) {
     boardView = v;
-    const rec = A.record(v), box = $('boardBody'), nights = [1, 2, 3], kids = [];
+    const rec = A.record(v), box = $('boardBody'), nights = [1, 2, 3], kids = [], wind = cfg.wind ? windOf(v, rec) : null;
     if (v.me) {
       kids.push(h('p', {}, `你是${D.roles[v.me.role].name}` + (v.me.mate != null ? `，同伴是${v.seats[v.me.mate].name}` : '') + '。' + (v.me.info.length ? '你得到的消息：' : '')));
       v.me.info.forEach(c => kids.push(h('p', { class: 'note' }, '· ' + G.infoText(v, c))));
@@ -184,7 +224,7 @@
     kids.push(h('div', { class: 'scroll' }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, '座位'), nights.map(n => h('th', {}, D.nightName[n])), human >= 0 ? h('th', {}, '标记') : null)),
       h('tbody', {}, ids.map(i => h('tr', {},
-        h('th', {}, shortName(i), h('div', { class: 'note' }, rec[i].role ? D.roles[rec[i].role].name + (rec[i].drunk ? '（认醉）' : '') : '未报')),
+        h('th', {}, shortName(i), h('div', { class: 'note' }, rec[i].role ? D.roles[rec[i].role].name + (rec[i].drunk ? '（认醉）' : '') : '未报'), wind ? h('div', { class: 'note' }, `风向 ${Math.round(wind[i] * 100)}%`) : null),
         nights.map(n => {
           const x = v.nights[n - 1], c = [];
           if (x && x.robbed === i) c.push(h('div', { class: 'bad' }, '丢福'));
@@ -198,6 +238,8 @@
           onclick: () => { const l = ['', '信', '疑', '醉']; marks[i] = l[(l.indexOf(marks[i] || '') + 1) % 4]; renderAll(); const b = box.querySelector(`[data-mark="${i}"]`); if (b) b.focus({ preventScroll: true }); }
         }, marks[i] || '＋')) : null))))));
     kids.push(h('p', { class: 'note' }, '表中是各人公开报出的消息，未必属实。' + (human >= 0 ? '点「＋」在信、疑、醉之间切换，只有你看得到。' : '')));
+    const wb = h('input', { type: 'checkbox', id: 'windBox', onchange: e => { cfg.wind = e.target.checked; save(); renderAll(); $('windBox').focus({ preventScroll: true }); } }); wb.checked = cfg.wind;
+    kids.push(h('label', { class: 'chk' }, wb, '显示众人风向'), h('p', { class: 'note' }, '风向是只凭公开发言和投票推算的可疑度，座位下的红条越长越可疑。它也会被谎话带偏。'));
     kids.push(h('h3', {}, '历史投票'));
     if (!v.votes.length) kids.push(h('p', { class: 'note' }, '还没有投过票。'));
     v.votes.forEach(x => {
@@ -209,7 +251,14 @@
   /* ---------- kk 的操作区 ---------- */
   function renderPanel() {
     const p = $('panel');
-    if (!waiting()) { p.hidden = true; panelKey = ''; return; }
+    if (!waiting()) {
+      const kind = ended ? 'over' : human < 0 && !played ? 'bet' : '';
+      const k = kind && [gen, kind, state.round, betOpen(), bets.map(b => b.seat)].join();
+      if (kind && k === panelKey) return;
+      panelKey = k; p.hidden = !kind; p.classList.remove('mini');
+      if (kind) (kind === 'over' ? overPanel : betPanel)(p);
+      return;
+    }
     const key = [gen, human, state.log.length, state.phase].join();
     if (key === panelKey) return;
     panelKey = key; p.hidden = false; p.classList.remove('mini');
@@ -319,13 +368,13 @@
   /* ---------- 座位、入座、离席 ---------- */
   function refreshView() { rerenderStream(); panelKey = ''; renderAll(); }
   function takeSeat(i) {
-    human = i; god = false; played = true; marks = {}; state = G.setHuman(state, i, true);
+    human = i; god = false; played = true; marks = {}; bets = []; state = G.setHuman(state, i, true);
     boardState = shown === state.log.length - 1 ? state : G.setHuman(boardState, i, true);
-    $('seatDlg').close(); stick = true; refreshView(); pump(false);
+    $('seatDlg').close(); stick = true; paused = false; refreshView(); pump(false);
   }
   function leaveSeat() {
-    human = -1; state = G.setHuman(state, -1, false); boardState = shown === state.log.length - 1 ? state : G.setHuman(boardState, -1, false);
-    $('seatDlg').close(); refreshView(); pump(false);
+    human = -1; cfg.seat = -1; save(); state = G.setHuman(state, -1, false); boardState = shown === state.log.length - 1 ? state : G.setHuman(boardState, -1, false);
+    $('seatDlg').close(); refreshView(); if (!paused) pump(false);
   }
   function seatDialog(i) {
     const v = G.viewFor(boardState, vp()), d = $('seatDlg'), rec = A.record(v)[i], over = !!G.isOver(state), kids = [];
@@ -348,6 +397,17 @@
     d.replaceChildren(...kids, row); d.showModal();
   }
 
+  /* 随时入座：列出七个座位，点一个看详情并接管 */
+  function sitDialog() {
+    if (!state || G.isOver(state)) { openStart(); return; }
+    if (human >= 0) { seatDialog(human); return; }
+    const d = $('seatDlg'), rec = A.record(G.viewFor(boardState, vp()));
+    d.replaceChildren(h('h2', {}, '坐哪一席？'), h('p', { class: 'note' }, '接管后你会看到这个座位的身份和消息，AI 之前说过的话都算你说的。'),
+      h('div', { class: 'picks' }, ids.map(i => h('button', { type: 'button', onclick: () => { d.close(); seatDialog(i); } }, shortName(i), h('small', {}, rec[i].role ? '自称' + D.roles[rec[i].role].name : '未报身份')))),
+      h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => { d.close(); seatDialog(Math.floor(Math.random() * N)); } }, '随便坐'), h('button', { type: 'button', onclick: () => d.close() }, '关闭')));
+    d.showModal();
+  }
+
   /* ---------- 结算 ---------- */
   function autoBox() {
     const c = h('input', { type: 'checkbox', onchange: e => { cfg.auto = e.target.checked; save(); if (ended) { if (cfg.auto) autoNext(); else { clearTimer(); const x = $('count'); if (x) x.textContent = ''; } } } });
@@ -358,15 +418,17 @@
     const v = G.viewFor(state, 'god'), r = v.result, st = cfg.stats, d = $('result'), nm = i => v.seats[i].name;
     const kids = [h('div', { class: 'win ' + r.side }, r.side === 'village' ? '村民胜' : '年兽胜'), h('p', {}, r.reason)];
     if (human >= 0) kids.push(h('p', {}, h('strong', {}, `kk 是${D.roles[v.seats[human].role].name}${v.seats[human].drunk ? '，而且一直醉着' : ''}，${r.winners.includes(human) ? '赢了这一局！' : '这局输了。'}`)));
+    if (bets.length) { const b = betResult(); kids.push(h('p', { class: 'betres' }, h('strong', {}, `你押了${bets.map(x => nm(x.seat)).join('、')}：`), b.hits === 2 ? `两只全中，得 ${b.points} 分！` : b.hits ? `中了一只，得 ${b.points} 分。` : '一只没中，下局再来。')); }
+    kids.push(h('h3', {}, '席间评语'), h('ul', { class: 'awards' }, X.awards(v).map(a => h('li', {}, h('b', {}, a.title), h('span', {}, `${nm(a.seat)}：${a.why}`)))));
     kids.push(h('h3', {}, '全部身份'), h('div', { class: 'scroll' }, h('table', {}, h('tbody', {}, ids.map(i => h('tr', {}, h('th', {}, nm(i)), h('td', {}, D.roles[v.seats[i].role].name + (v.seats[i].drunk ? '（醉汉）' : '')), h('td', {}, `终审 ${v.final.count[i]} 票${v.final.exposed.includes(i) ? '，被揭穿' : ''}`)))))));
     kids.push(h('h3', {}, '每夜真相'));
     v.nights.forEach(n => {
       kids.push(h('p', {}, h('strong', {}, D.nightName[n.round] + '：'), n.note + '。' + (n.guard >= 0 ? `门神${nm(n.men)}守着${nm(n.guard)}。` : '')));
       n.infos.forEach(x => kids.push(h('p', { class: 'note' }, `· ${nm(x.seat)}（${D.roles[x.role].name}${v.seats[x.seat].drunk ? '，醉' : ''}）` + (x.none ? '没得到消息' : `${G.infoText(v, x.info)}——${x.truth ? (x.drunk ? '醉了却蒙对' : '属实') : '醉话有误'}`))));
     });
-    kids.push(h('p', { class: 'note' }, `本机战绩：共 ${st.games} 局，村民胜 ${st.village}，年兽胜 ${st.beast}；kk 参与 ${st.kk} 局，赢 ${st.kkWin} 局。种子：${v.log.length ? state.seed : ''}`));
+    kids.push(h('p', { class: 'note' }, `本机战绩：共 ${st.games} 局，村民胜 ${st.village}，年兽胜 ${st.beast}；kk 参与 ${st.kk} 局，赢 ${st.kkWin} 局；押注 ${st.bets} 局，累计 ${st.betPts} 分，单局最高 ${st.betBest} 分。种子：${v.log.length ? state.seed : ''}`));
     kids.push(autoBox(), h('p', { id: 'count', 'aria-live': 'off' }),
-      h('div', { class: 'row' }, h('button', { type: 'button', class: 'main', onclick: () => newGame() }, '再来一局'), h('button', { type: 'button', onclick: openStart }, '换座位'),
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'main', onclick: rematch }, '再来一局'), h('button', { type: 'button', onclick: openStart }, '换座位'),
         h('button', { type: 'button', onclick: () => { clearTimer(); d.close(); if (!god) toggleGod(); } }, '上帝视角复盘'), h('button', { type: 'button', onclick: () => { clearTimer(); d.close(); } }, '回看记录')));
     d.replaceChildren(...kids); if (!d.open) d.showModal(); d.scrollTop = 0;
   }
@@ -393,7 +455,7 @@
       h('label', { class: 'f' }, h('span', {}, 'kk 的座位'), seat), roleRow, h('label', { class: 'f' }, h('span', {}, 'AI 难度'), diff), h('label', { class: 'f' }, h('span', {}, '随机种子'), seed), autoBox(), tip,
       h('div', { class: 'row' }, h('button', { type: 'button', class: 'main', onclick: go }, '开始'), h('button', { type: 'button', onclick: openHelp }, '怎么玩'),
         had ? h('button', { type: 'button', onclick: () => d.close() }, '返回本局') : null));
-    d.onclose = () => { if (resume && paused && state && !ended) { paused = false; renderAll(); if (!timer) pump(false); } };
+    d.onclose = () => { if (!state && !document.querySelector('dialog[open]')) { cfg.seat = -1; newGame(); return; } if (resume && paused && state && !ended) { paused = false; renderAll(); if (!timer) pump(false); } };
     d.showModal();
     if (!had && cfg.seat < 0) { // 首次打开且无人操作时，自动开始观战
       let left = 10;
@@ -414,7 +476,9 @@
       li('前两天投票贴红符：至少三票且不并列。被贴的人当夜能力失效；若贴中年兽，当夜偷窃必定失败。没有人会出局。'),
       h('h3', {}, '终审'), li('第三天每人写两个名字，得票最高的两人被揭穿。揭穿两只，村民胜；只揭穿一只，三夜一枚福字都没丢才算村民胜，否则年兽胜；一只都没有，年兽胜。'),
       li('平票时先比前两天累计得票，再比离当日首位发言者的座位距离。'),
-      h('h3', {}, '入座'), li('开局时选座位，或在观战中点任一座位「接管」。点自己的座位可以离席。'),
+      h('h3', {}, '入座'), li('开局时选座位，或在观战中点「入座」或任一座位接管。点「离席」可以把座位交还给 AI。'),
+      h('h3', {}, '押注'), li('观战时可以押两只年兽。第一天押中每只 3 分，第二天 2 分，第三天 1 分，两只全中翻倍。改押按当天算分；看过上帝视角就封盘。'),
+      h('h3', {}, '快捷键'), li('空格暂停或继续，右方向键单步。'),
       h('div', { class: 'row' }, h('button', { type: 'button', class: 'main', onclick: () => d.close() }, '知道了')));
     d.showModal();
   }
@@ -426,6 +490,7 @@
   if (!$('bSpeed').value) { cfg.speed = '1'; $('bSpeed').value = '1'; }
   $('bSpeed').onchange = e => { cfg.speed = e.target.value; save(); if (state && !paused && !ended && timer) schedule(() => pump(false), dwell('')); };
   $('bNew').onclick = openStart;
+  $('bSit').onclick = sitDialog;
   $('bView').onclick = () => { if (state) toggleGod(); };
   $('bBoard').onclick = () => { $('board').classList.toggle('open'); };
   $('boardClose').onclick = () => { $('board').classList.remove('open'); $('bBoard').focus(); };
@@ -433,7 +498,12 @@
     const s = $('stream'); stick = s.scrollHeight - s.scrollTop - s.clientHeight < 48; if (stick) $('latest').hidden = true;
   }, { passive: true });
   $('latest').onclick = () => { stick = true; const s = $('stream'); s.scrollTop = s.scrollHeight; $('latest').hidden = true; };
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') $('board').classList.remove('open'); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') $('board').classList.remove('open');
+    if (document.querySelector('dialog[open]') || e.repeat || e.ctrlKey || e.metaKey || e.altKey || /^(BUTTON|SELECT|INPUT)$/.test(e.target.tagName)) return;
+    if (e.key === ' ') { e.preventDefault(); $('bPause').click(); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); $('bStep').click(); }
+  });
   window.addEventListener('resize', () => { if (stick) { const s = $('stream'); s.scrollTop = s.scrollHeight; } });
 
   NS.ui = { state: () => state, openStart };

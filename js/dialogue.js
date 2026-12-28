@@ -414,6 +414,8 @@
       {甲}那条消息，圈进去的人里有{目标}`),
     peace: L(`贴了{目标}的那一夜，福字一枚没少
       红符一贴{目标}，当夜就平安了`),
+    misvote: L(`{天}{目标}投了{甲}，可{甲}贴着符福字照样丢
+      {甲}多半是冤枉的，{天}{目标}偏偏投了这一票`),
     norole: L(`{目标}到现在还没报过身份
       说了这么多，{目标}是什么身份还没个交代`),
     gut: L(`我说不出凭据，只是一种感觉
@@ -421,6 +423,8 @@
       我没抓到什么把柄，只是心里不踏实`),
     sealrob: L(`{目标}贴着红符，那夜福字还是丢了
       红符镇着{目标}，福字照样丢，不会是{目标}干的`),
+    guarded: L(`{甲}说{夜}守着{目标}，那夜正好没丢福
+      {夜}{甲}守在{目标}门口，年兽多半扑了个空`),
     robbed: L(`{目标}自己就丢过福字
       丢福的人里就有{目标}
       {目标}门上的福字也被叼走过
@@ -481,7 +485,7 @@
   /* 简短结论，用于指出矛盾 */
   function brief(view, c) {
     if (c.k === 'role') return '自己是' + D.roles[c.role].name;
-    const n = c.targets.map(i => short(view, i)).join('');
+    const n = c.targets.map(i => short(view, i)).join('、');
     if (c.role === 'zao') return c.result ? `${n}里有年兽` : `${n}都干净`;
     if (c.role === 'geng') return c.result ? `${n}有人出门` : `${n}都没出门`;
     if (c.role === 'zhang') return `${n}里恰有一只`;
